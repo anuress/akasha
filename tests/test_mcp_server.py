@@ -1556,10 +1556,32 @@ def test_search_memory_records_no_section_for_a_hit_whose_chunk_vanished(env, mo
     mcp_server.remember_searches("stdio")
     _vanish_a_documents_chunks_during_the_search(monkeypatch, conn, other["id"])
 
-    call_tool("knowledge_search", {"q": "beta", "all_repos": True})
+    result = call_tool("knowledge_search", {"q": "beta", "all_repos": True})
 
+    # call_tool answers a KeyError with {"error": ...}, so a crash on the way out would
+    # otherwise be read as a clean result by the assertions below.
+    assert isinstance(result, list)
     assert mcp_server._recent[big["id"]][1] == [2]
     assert mcp_server._recent.get(other["id"], (0.0, []))[1] == []
+
+
+def test_remember_skips_a_hit_its_section_index_lost(env):
+    """Pins `_remember`'s own guard: a regression there would crash a search whose hits all
+    still have their section, so the response test cannot reach it. The missing hit is
+    skipped, a hit with a number is still recorded, and the document of the missing one is
+    left with no number rather than its previous search's."""
+    conn, _ = env
+    big, other = _two_documents_one_search_hits(env)
+    mcp_server.remember_searches("stdio")
+    hits = mcp_server.do_search(conn, "beta", all_repos=True)
+    sections = mcp_server._section_index(conn, hits)
+    lost = next(h.id for h in hits if h.document_id == other["id"])
+    del sections[lost]
+
+    mcp_server._remember(hits, sections)
+
+    assert mcp_server._recent[big["id"]][1] == [2]
+    assert mcp_server._recent[other["id"]][1] == []
 
 
 def test_search_memory_refuses_a_transport_that_outlives_the_session():
