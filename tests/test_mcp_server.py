@@ -1509,6 +1509,59 @@ def test_a_remembered_match_survives_an_append(env):
     assert [s["section"] for s in got["sections"]] == [2]
 
 
+def _two_documents_one_search_hits(env) -> tuple[dict, dict]:
+    """A search for `beta` that returns one prose hit from each of two documents."""
+    big = call_tool("knowledge_write", {"title": "Big", "body": _big_body(), "repo": "r"})
+    other = call_tool("knowledge_write", {"title": "Gamma", "body": "## Gamma\nbeta gamma token",
+                                          "repo": "r"})
+    return big, other
+
+
+def _vanish_a_documents_chunks_during_the_search(monkeypatch, conn, document_id) -> None:
+    """Drop a document's chunk ids from `chunks` between the search's own read and
+    `_section_index`'s re-read, the way a reindex landing in that window does. The hit keeps
+    the id it was built from, and the table no longer has it."""
+    real = mcp_server.do_search
+
+    def search(*args, **kwargs):
+        hits = real(*args, **kwargs)
+        conn.execute("UPDATE chunks SET id = id || '-gone' WHERE document_id = ?", (document_id,))
+        return hits
+
+    monkeypatch.setattr(mcp_server, "do_search", search)
+
+
+def test_a_hit_whose_chunk_vanished_after_the_search_comes_back_without_a_section(env, monkeypatch):
+    """A reindex between the search and the section lookup leaves a hit's chunk id out of
+    the index. The hit is still an answer, so it comes back with no `section` instead of
+    turning the whole search into the bare chunk id."""
+    conn, _ = env
+    big, other = _two_documents_one_search_hits(env)
+    _vanish_a_documents_chunks_during_the_search(monkeypatch, conn, other["id"])
+
+    hits = call_tool("knowledge_search", {"q": "beta", "all_repos": True})
+
+    assert isinstance(hits, list)
+    by_doc = {h["document_id"]: h for h in hits}
+    assert "beta gamma token" in by_doc[other["id"]]["text"]
+    assert "section" not in by_doc[other["id"]]
+    assert by_doc[big["id"]]["section"] == 2
+
+
+def test_search_memory_records_no_section_for_a_hit_whose_chunk_vanished(env, monkeypatch):
+    """`_remember` reads the same index, so the vanishing hit must be skipped there too:
+    the search must not raise, and the document it belongs to must carry no section."""
+    conn, _ = env
+    big, other = _two_documents_one_search_hits(env)
+    mcp_server.remember_searches("stdio")
+    _vanish_a_documents_chunks_during_the_search(monkeypatch, conn, other["id"])
+
+    call_tool("knowledge_search", {"q": "beta", "all_repos": True})
+
+    assert mcp_server._recent[big["id"]][1] == [2]
+    assert mcp_server._recent.get(other["id"], (0.0, []))[1] == []
+
+
 def test_search_memory_refuses_a_transport_that_outlives_the_session():
     with pytest.raises(ValueError, match="stdio transport"):
         mcp_server.remember_searches("streamable-http")

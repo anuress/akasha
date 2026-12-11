@@ -128,8 +128,10 @@ def _remember(hits, sections: dict[str, int]) -> None:
         numbers: list[int] = []
         for h in hits:
             if h.unit is None and h.document_id == doc_id:
-                number = sections[h.id]
-                if number not in numbers:
+                # A reindex can land between the search and this lookup; a hit it renamed
+                # has no number, and there is none to invent.
+                number = sections.get(h.id)
+                if number is not None and number not in numbers:
                     numbers.append(number)
         _recent[doc_id] = (now, numbers)
     for doc_id, (seen, _numbers) in list(_recent.items()):
@@ -188,8 +190,11 @@ def _knowledge_search(args: dict):
         text, withheld = _cap(text, max_chars)
         hit = dataclasses.replace(h, text=text).as_dict(withheld)
         if h.unit is None:
-            # Set after as_dict, which drops falsy values: section 0 is real.
-            hit["section"] = sections[h.id]
+            # Set after as_dict, which drops falsy values: section 0 is real. A reindex
+            # between the search and the index lookup renames the chunks, so a hit can have
+            # no number: it still stands, just without one.
+            if h.id in sections:
+                hit["section"] = sections[h.id]
         if kb.readonly_hint(sources.get(h.document_id, "native")) is not None:
             hit["writable"] = False
         out.append(hit)
