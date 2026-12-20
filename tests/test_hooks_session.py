@@ -31,7 +31,7 @@ def test_brief_stays_one_line_and_bounded(env):
     a vague "worth keeping" was measured to produce few writes."""
     conn, cfg, _ = env
     brief = hooks.session_brief(conn)
-    assert "\n" not in brief and len(brief) < 600
+    assert "\n" not in brief and len(brief) < 700
 
 
 def test_brief_names_the_search_and_write_tools(env):
@@ -52,6 +52,13 @@ def test_brief_routes_a_new_rule_through_the_user(env):
     may drop the rule instead of recording it."""
     conn, cfg, _ = env
     assert "convention" in hooks.session_brief(conn)
+
+
+def test_brief_says_what_to_do_with_a_read_only_document(env):
+    """Agents kept sending edits for documents of indexed sources and were refused. The
+    brief names the flag results carry, not a source: which sources exist is per user."""
+    conn, cfg, _ = env
+    assert "marked `writable: false` is read-only" in hooks.session_brief(conn)
 
 
 def test_integrity_note_reads_the_cached_count_and_runs_no_fsck(env, monkeypatch):

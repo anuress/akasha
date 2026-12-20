@@ -141,7 +141,9 @@ def session_brief(conn: sqlite3.Connection) -> str:
              "ruled out and why, a decision and its reason, a rule or convention, a "
              "measurement, setup steps that worked, a gotcha, work left unfinished, or any "
              "other new knowledge. If a document you read proved wrong, correct it. Record "
-             "a new rule as a normal document and ask the user to make it a convention.")
+             "a new rule as a normal document and ask the user to make it a convention. "
+             "A document marked `writable: false` is read-only: record the change in a new "
+             "document with knowledge_write.")
     return f"{tools} {note}." if note else tools
 
 
