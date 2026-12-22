@@ -1,66 +1,19 @@
-"""The shared server, driven over its real socket in a process of its own.
-
-A Unix socket path holds about a hundred bytes and pytest's temporary directories are
-longer than that, so these tests keep their HOME directly under /tmp.
-"""
-import fcntl
+"""The shared server, driven over its real socket in a process of its own."""
 import json
 import os
-import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
 import pytest
+from serving import Client, held, home, until  # noqa: F401 - home is a fixture
 
 TOOL_COUNT = 14
 RUN = "import asyncio, sys; from akasha import daemon; " \
       "asyncio.run(daemon.run(sys.argv[1], idle_seconds=float(sys.argv[2])))"
 IN_PROCESS = "from akasha.mcp_server import serve; serve()"
-INITIALIZE = {"protocolVersion": "2025-06-18", "capabilities": {},
-              "clientInfo": {"name": "test", "version": "1"}}
-
-
-def _until(condition, seconds=10.0):
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if condition():
-            return True
-        time.sleep(0.02)
-    return bool(condition())
-
-
-class Client:
-    """An MCP client over any pair of binary streams."""
-
-    def __init__(self, reader, writer):
-        self.reader, self.writer, self.last_id = reader, writer, 0
-        self.call("initialize", INITIALIZE)
-        self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-
-    def send(self, message):
-        self.writer.write(json.dumps(message).encode() + b"\n")
-        self.writer.flush()
-
-    def start(self, method, params):
-        self.last_id += 1
-        self.send({"jsonrpc": "2.0", "id": self.last_id, "method": method, "params": params})
-
-    def call(self, method, params):
-        self.start(method, params)
-        while True:
-            line = self.reader.readline()
-            assert line, f"the server hung up on {method}"
-            message = json.loads(line)
-            if message.get("id") == self.last_id:
-                return message
-
-    def tool(self, name, **arguments):
-        reply = self.call("tools/call", {"name": name, "arguments": arguments})
-        return json.loads(reply["result"]["content"][0]["text"])
 
 
 class Daemon:
@@ -73,7 +26,7 @@ class Daemon:
         self.process = subprocess.Popen(
             [sys.executable, "-c", RUN, str(self.socket_path), str(idle_seconds)],
             env={**os.environ, "HOME": str(home)}, cwd=home)
-        _until(lambda: self.pid_file.exists() or self.process.poll() is not None)
+        until(lambda: self.pid_file.exists() or self.process.poll() is not None)
         assert self.pid_file.exists(), "the daemon never listened"
 
     @property
@@ -100,13 +53,6 @@ class Daemon:
 
 
 @pytest.fixture
-def home():
-    path = Path(tempfile.mkdtemp(prefix="ak-", dir="/tmp"))
-    yield path
-    shutil.rmtree(path)
-
-
-@pytest.fixture
 def daemon(home):
     started = []
 
@@ -126,14 +72,6 @@ def _checkout(path: Path) -> Path:
     path.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=path, check=True)
     return path
-
-
-def _held(path: Path):
-    """An exclusive lock on `path`, held until the returned file is closed."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle = path.open("a+")
-    fcntl.flock(handle, fcntl.LOCK_EX)
-    return handle
 
 
 def test_sessions_open_at_once_each_keep_their_own_checkout(daemon, home):
@@ -181,13 +119,13 @@ def test_a_line_that_is_not_json_does_not_end_the_session(daemon):
     assert "result" in client.call("tools/list", {})
 
 
-def test_a_write_outlives_its_client_and_keeps_the_daemon_up_until_it_lands(daemon, home):
+def test_a_write_outlives_its_client_and_keeps_the_daemon_upuntil_it_lands(daemon, home):
     """An agent that quits mid-write must not lose it, neither to its own hang-up nor to
     the idle exit that hang-up starts counting towards."""
     server = daemon(idle_seconds=0.3)
     other = server.client()
     (home / "prices.csv").write_text("item,note\nbolt,Brass fastener\n")
-    blocked = _held(home / ".akasha" / "files" / ".locks" / "prices.lock")
+    blocked = held(home / ".akasha" / "files" / ".locks" / "prices.lock")
     leaver = server.client()
     leaver.start("tools/call", {"name": "knowledge_feed", "arguments": {
         "path": "prices.csv", "name": "prices", "settings": {"key": "item"},
@@ -202,8 +140,8 @@ def test_a_write_outlives_its_client_and_keeps_the_daemon_up_until_it_lands(daem
 
     blocked.close()
     dataset = home / ".akasha" / "knowledge" / "sample-repo" / "datasets" / "prices.md"
-    assert _until(dataset.exists)
-    assert _until(lambda: not server.alive()), "nothing was left to wait for"
+    assert until(dataset.exists)
+    assert until(lambda: not server.alive()), "nothing was left to wait for"
 
 
 def test_a_connection_that_says_nothing_is_only_a_probe(daemon):
@@ -219,7 +157,7 @@ def test_an_idle_daemon_exits_and_leaves_no_files(daemon):
     server.socket_path.with_suffix(".log").write_text("")
     server.client().hang_up()
 
-    assert _until(lambda: not server.alive())
+    assert until(lambda: not server.alive())
     assert server.process.returncode == 0
     assert [p.name for p in server.run_dir.iterdir()] == ["start.lock"]
 
@@ -236,12 +174,12 @@ def test_a_quiet_client_keeps_the_daemon_running(daemon):
 def test_the_daemon_stays_while_a_proxy_holds_the_start_lock(daemon):
     """The holder is about to connect, so exiting now would leave it with no server."""
     server = daemon(idle_seconds=0.3)
-    starting = _held(server.run_dir / "start.lock")
+    starting = held(server.run_dir / "start.lock")
     time.sleep(1)
     assert server.alive() and server.socket_path.exists()
 
     starting.close()
-    assert _until(lambda: not server.alive())
+    assert until(lambda: not server.alive())
 
 
 def test_an_mcp_library_without_the_private_api_is_refused_before_listening(home):
