@@ -232,64 +232,6 @@ def test_link_candidates_fetches_limit_plus_one_so_self_cannot_starve_the_result
     assert self_id not in [h.document_id for h in hits]
 
 
-def test_a_replacement_outranks_the_document_it_superseded(env):
-    """A superseded document may surface with include_archived, but never above the
-    document that replaced it: whoever wrote `supersedes` already said which of the two
-    is true, and an agent reads the first hit.
-
-    The predecessor is built to win on relevance alone — term in the heading, three
-    times in a short body — so only the supersession edge can put the replacement first.
-    """
-    conn, _ = env
-    conn.execute(
-        "INSERT INTO documents (id, source, path, title, repo, status, created_at, updated_at)"
-        " VALUES ('d_old','native','/tmp/old.md','Old','sample-repo','archived',"
-        " datetime('now'), datetime('now'))")
-    conn.execute(
-        "INSERT INTO chunks (id, document_id, heading, body, ord)"
-        " VALUES ('c_old','d_old','## Slotting','slotting slotting slotting',0)")
-    conn.execute(
-        "INSERT INTO documents (id, source, path, title, repo, status, supersedes,"
-        " created_at, updated_at)"
-        " VALUES ('d_new','native','/tmp/new.md','New','sample-repo','active','[\"d_old\"]',"
-        " datetime('now'), datetime('now'))")
-    conn.execute(
-        "INSERT INTO chunks (id, document_id, heading, body, ord) VALUES"
-        " ('c_new','d_new','## Correction',?,0)",
-        ("the earlier note about slotting was wrong " + "filler words here " * 40,))
-    conn.commit()
-
-    hits = search(conn, "slotting", all_repos=True, include_archived=True, limit=5)
-    order = [h.document_id for h in hits]
-    assert {"d_old", "d_new"} <= set(order), order
-    assert order.index("d_new") < order.index("d_old"), order
-
-
-def test_promoting_a_replacement_leaves_every_other_hit_where_it_was(env):
-    """The promotion is one pair moving, not a re-rank: reordering around a supersession
-    edge must not drop a hit, duplicate one, or disturb documents that carry no edge."""
-    conn, _ = env
-    before = search(conn, "cache", all_repos=True, include_archived=True, limit=5)
-    assert len(before) > 1
-
-    conn.execute(
-        "INSERT INTO documents (id, source, path, title, repo, status, supersedes,"
-        " created_at, updated_at)"
-        " VALUES ('d_repl','native','/tmp/repl.md','Repl','sample-repo','active','[\"nope\"]',"
-        " datetime('now'), datetime('now'))")
-    conn.execute(
-        "INSERT INTO chunks (id, document_id, heading, body, ord) VALUES"
-        " ('c_repl','d_repl','## Cache','the cache note that supersedes a document which"
-        " is not in this result set',0)")
-    conn.commit()
-
-    after = search(conn, "cache", all_repos=True, include_archived=True, limit=5)
-    assert len(after) == len(set(h.document_id for h in after))
-    # A supersedes target that never matched the query changes nothing about the order.
-    assert [h.document_id for h in after if h.document_id != "d_repl"] == \
-        [h.document_id for h in before]
-
-
 def test_a_document_at_a_status_nothing_writes_stays_out_of_search(env):
     """The filter is an allowlist of the statuses something writes — active, stale,
     and archived when asked — so a row at any other status is unreachable. Such a

@@ -22,7 +22,8 @@ def test_the_only_tables_are_the_knowledge_ones(tmp_path):
 
 
 def test_documents_carry_only_the_columns_a_kept_feature_reads(tmp_path):
-    """last_accessed/access_count back the stale readout, supersedes backs search's superseded-demotion. Nothing else belongs."""
+    """last_accessed/access_count back the stale readout, supersedes
+    backs fsck's check that a replaced document is archived. Nothing else belongs."""
     conn = connect(tmp_path / "s.db")
     assert _columns(conn, "documents") == {
         "id", "source", "path", "title", "repo", "feature_id", "kind", "status",

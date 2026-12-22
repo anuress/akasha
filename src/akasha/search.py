@@ -153,57 +153,6 @@ def _run(
     return best[:limit]
 
 
-def _supersession_order(conn: sqlite3.Connection, hits: list[Hit]) -> list[Hit]:
-    """Pull a replacement above the document it superseded, whatever relevance said.
-
-    The status factor is a multiplier, not an order: a short dense predecessor can
-    outscore a diluted replacement by more than the 0.3 factor takes away. A superseded
-    document may still surface, since the correction rarely restates the context, but
-    whoever passed `supersedes` already said which of the two is true, and an agent reads
-    the first hit. So this is an invariant in code rather than one more weight to tune.
-
-    Runs on the merged list before the caller's limit, so a replacement that fusion
-    recovered is not cut before it can be promoted. It cannot promote a replacement that
-    never matched the query.
-    """
-    pos: dict[str, int] = {}
-    for i, hit in enumerate(hits):
-        pos.setdefault(hit.document_id, i)
-    if len(pos) < 2:
-        return hits
-
-    ids = list(pos)
-    rows = conn.execute(
-        "SELECT id, supersedes FROM documents WHERE supersedes IS NOT NULL"
-        " AND supersedes NOT IN ('', '[]')"
-        f" AND id IN ({','.join('?' * len(ids))})", ids)
-    # Known limit: pairwise. A supersession chain with all three documents in one result
-    # set can still misorder the far ends; walk the edges transitively if that shows up.
-    anchor: dict[str, int] = {}
-    for row in rows:
-        try:
-            targets = json.loads(row["supersedes"])
-        except (TypeError, ValueError):
-            # The column may hold a bare id rather than a JSON list.
-            targets = [row["supersedes"]]
-        if isinstance(targets, str):
-            targets = [targets]
-        above = [pos[t] for t in targets if t in pos and pos[t] < pos[row["id"]]]
-        if above:
-            anchor[row["id"]] = min(above)
-
-    if not anchor:
-        return hits
-    # A replacement adopts its predecessor's rank and breaks the tie upward; every other
-    # hit keeps its own. Sorting on the original index last keeps the rest stable.
-    def key(pair: tuple[int, Hit]) -> tuple[int, int, int]:
-        i, hit = pair
-        return (anchor.get(hit.document_id, pos[hit.document_id]),
-                0 if hit.document_id in anchor else 1, i)
-
-    return [hit for _, hit in sorted(enumerate(hits), key=key)]
-
-
 def search(
     conn: sqlite3.Connection,
     q: str,
@@ -270,7 +219,6 @@ def search(
         hits = _fuse_with_vectors(conn, cfg, q, hits, repo, all_repos, limit, filters,
                                    exclude_document_id=exclude_document_id,
                                    include_archived=include_archived)
-    hits = _supersession_order(conn, hits)
     hits = hits[:limit]
 
     counts = neighbour_counts(conn, [h.document_id for h in hits])
