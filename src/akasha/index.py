@@ -13,7 +13,7 @@ from akasha.config import Config
 from akasha.db import new_id, now
 from akasha.events import emit
 from akasha.features import resolve_feature
-from akasha.knowledge import canonical_kind
+from akasha.kinds import canonical_kind
 from akasha.links import resolve_dangling, sync_links
 from akasha.markdown import chunk as chunk_body
 from akasha.markdown import first_heading, parse_frontmatter, strip_data_uris
@@ -166,7 +166,7 @@ def index_path(
     # so an unknown kind becomes reference and is counted.
     try:
         kind, kind_fallback = canonical_kind(
-            meta.get("kind") or _guess_kind(path), cfg.custom_kinds), 0
+            meta.get("kind") or _guess_kind(path)), 0
     except ValueError:
         kind, kind_fallback = "reference", 1
     status = meta.get("status") or "active"
@@ -235,7 +235,6 @@ def _scan_config_marker(cfg: Config) -> str:
         "scan_secrets": cfg.scan_secrets,
         "deny_files": sorted(cfg.deny_files),
         "deny_extensions": sorted(cfg.deny_extensions),
-        "custom_kinds": sorted(cfg.custom_kinds),
         "secrets": [(n, p.pattern) for n, p in SECRET_PATTERNS],
         "injection": [(n, p.pattern) for n, p in INJECTION_PATTERNS],
         "strip": sorted(INJECTION_STRIP_RULES),

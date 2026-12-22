@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from akasha.config import Config
-from akasha.kinds import ALIASES, KINDS, canonical_kind, custom_kind_error, validate_custom_kinds
+from akasha.kinds import canonical_kind
 from akasha.db import new_id, now
 from akasha.markdown import parse_frontmatter, render
 from akasha.security import redact, scrub_injection
@@ -30,35 +30,6 @@ class ReadOnlySource(RuntimeError):
 
 class DriftRefusal(RuntimeError):
     """The file on disk changed since akasha indexed it: another writer got there first."""
-
-def _register_custom_kind(conn: sqlite3.Connection, cfg: Config, kind: str) -> str:
-    """Persist one explicitly confirmed kind, preserving all unrelated TOML text."""
-    reason = custom_kind_error(kind, cfg.custom_kinds)
-    if reason is not None:
-        raise ValueError(f"new kind {kind!r}: {reason}")
-
-    from akasha.config_edit import ConfigWriteError, get_key, set_key, write_config
-
-    path = cfg.config_path or (Path.home() / ".akasha" / "config.toml")
-    text = path.read_text() if path.exists() else ""
-    raw_configured = get_key(text, "knowledge", "custom_kinds")
-    if raw_configured is None:
-        raw_configured = []
-    configured, issues = validate_custom_kinds(raw_configured)
-    if issues:
-        raise ConfigWriteError(
-            "cannot register a kind while [knowledge].custom_kinds has invalid entries: "
-            + "; ".join(issues)
-        )
-    if kind not in configured:
-        configured.append(kind)
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        write_config(path, set_key(text, "knowledge", "custom_kinds", configured))
-        from akasha.events import emit
-        emit(conn, "knowledge.kind_created", custom_kind=kind)
-    cfg.custom_kinds = list(configured)
-    cfg.custom_kind_issues = []
-    return kind
 
 def _slugify(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:60] or "untitled"
@@ -205,7 +176,6 @@ def write(
     feature: str | None = None,
     kind: str = "reference",
     supersedes: list[str] | None = None,
-    new_kind: bool = False,
 ) -> str:
     folder = cfg.knowledge_dir / (repo or "_global")
     # The repo names a directory, so anything but a plain name could write outside the
@@ -221,13 +191,7 @@ def write(
             raise ValueError(f"cannot supersede {old_id}: it is deleted")
         _require_native(old)
 
-    try:
-        kind = canonical_kind(kind, cfg.custom_kinds)
-    except ValueError:
-        if not new_kind:
-            raise
-        kind = _register_custom_kind(conn, cfg, kind)
-
+    kind = canonical_kind(kind)
     doc_id = new_id("k")
     folder.mkdir(parents=True, exist_ok=True)
 
@@ -303,7 +267,7 @@ def update(
     _check_no_drift(row, path)
     meta, current_body = parse_frontmatter(path.read_text())
     if fields.get("kind") is not None:
-        fields["kind"] = canonical_kind(fields["kind"], cfg.custom_kinds)
+        fields["kind"] = canonical_kind(fields["kind"])
     for key, value in fields.items():
         if value is not None:
             meta[key] = value
