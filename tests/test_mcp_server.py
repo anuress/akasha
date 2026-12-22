@@ -130,7 +130,7 @@ def test_tools_expose_exactly_the_documented_parameters():
         "knowledge_archive": {"id"},
         "knowledge_fsck": {"limit"},
         "knowledge_timeline": {"feature", "limit", "repo"},
-        "knowledge_related": {"depth", "id"},
+        "knowledge_related": {"id"},
         "feature_show": {"feature"},
         "doctor": {"limit"},
     }
@@ -393,7 +393,7 @@ def test_archive_hides_from_search(env):
     assert call_tool("knowledge_search", {"q": "hideme", "all_repos": True}) == []
 
 
-def test_related_walks_the_requested_depth_without_paths(env):
+def test_related_lists_direct_neighbours_without_paths(env):
     from akasha.knowledge import write
 
     conn, cfg = env
@@ -402,7 +402,6 @@ def test_related_walks_the_requested_depth_without_paths(env):
     a = write(conn, cfg, "A", f"## A\n[[{b}]]\n", repo="r")
     one = call_tool("knowledge_related", {"id": a})
     assert {n["id"] for n in one} == {b} and "path" not in one[0]
-    assert {n["id"] for n in call_tool("knowledge_related", {"id": a, "depth": 2})} == {b, c}
 
 
 def test_feature_show_counts_documents(env):
@@ -759,11 +758,6 @@ def test_the_core_still_lets_the_cli_change_a_convention(env, convention):
 
 
 # --- argument validation ---------------------------------------------------------------
-
-@pytest.mark.parametrize("depth", [0, -1, 6])
-def test_related_depth_outside_1_to_5_is_refused(env, depth):
-    assert "depth" in call_tool("knowledge_related", {"id": "x", "depth": depth})["error"]
-
 
 @pytest.mark.parametrize("tool,args", [
     ("knowledge_search", {"q": "x", "limit": 0}),

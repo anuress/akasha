@@ -383,12 +383,8 @@ def cmd_kb_timeline(args) -> int:
 
 def cmd_kb_related(args) -> int:
     conn, _ = _ctx()
-    if args.depth == 1:
-        for node in lk.related(conn, args.id):
-            print(f"{node['direction']:9} {node['id']}  {node['title']}")
-        return 0
-    for node in lk.graph(conn, args.id, depth=args.depth):
-        print(f"{node['id']}  {node['title']}")
+    for node in lk.related(conn, args.id):
+        print(f"{node['direction']:9} {node['id']}  {node['title']}")
     return 0
 
 
@@ -680,8 +676,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = kb_sub.add_parser("related", help="neighbouring documents, including backlinks")
     p.add_argument("id", help="document whose neighbours to list")
-    p.add_argument("--depth", type=int, default=1,
-                   help="how many hops to walk; 1 lists direct neighbours (default 1)")
     p.set_defaults(func=cmd_kb_related)
 
     f_sub = sub.add_parser("feature", help="group documents under a feature tag"

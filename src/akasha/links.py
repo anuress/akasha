@@ -112,22 +112,3 @@ def neighbour_counts(conn: sqlite3.Connection, doc_ids: list[str]) -> dict[str, 
     rows = conn.execute(
         f"SELECT doc, COUNT(*) AS n FROM ({_edges(marks)}) GROUP BY doc", doc_ids + doc_ids)
     return {r["doc"]: r["n"] for r in rows}
-
-def graph(conn: sqlite3.Connection, doc_id: str, depth: int = 2) -> list[dict]:
-    """Breadth-first traversal to `depth` hops, in both directions."""
-    seen = {doc_id}
-    frontier = [doc_id]
-    out: list[dict] = []
-    for _ in range(depth):
-        next_frontier: list[str] = []
-        for node in frontier:
-            for neighbour in related(conn, node):
-                if neighbour["id"] in seen:
-                    continue
-                seen.add(neighbour["id"])
-                out.append(neighbour)
-                next_frontier.append(neighbour["id"])
-        frontier = next_frontier
-        if not frontier:
-            break
-    return out

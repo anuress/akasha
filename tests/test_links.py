@@ -4,7 +4,7 @@ from akasha.config import load_config
 from akasha.db import connect
 from akasha.knowledge import write
 from akasha.index import index_all
-from akasha.links import graph, parse_refs, related
+from akasha.links import parse_refs, related
 
 
 @pytest.fixture
@@ -44,24 +44,6 @@ def test_dangling_link_is_recorded_not_an_error(env):
         "SELECT to_document_id, to_ref FROM links WHERE from_document_id=?", (doc_id,)).fetchone()
     assert row["to_document_id"] is None
     assert row["to_ref"] == "k_does_not_exist"
-
-
-def test_graph_traverses_two_hops(env):
-    conn, cfg = env
-    c = write(conn, cfg, "C", "## A\nend\n", repo="r")
-    b = write(conn, cfg, "B", f"## A\n[[{c}]]\n", repo="r")
-    a = write(conn, cfg, "A", f"## A\n[[{b}]]\n", repo="r")
-    ids = {n["id"] for n in graph(conn, a, depth=2)}
-    assert b in ids and c in ids
-
-
-def test_graph_depth_one_stops_early(env):
-    conn, cfg = env
-    c = write(conn, cfg, "C", "## A\nend\n", repo="r")
-    b = write(conn, cfg, "B", f"## A\n[[{c}]]\n", repo="r")
-    a = write(conn, cfg, "A", f"## A\n[[{b}]]\n", repo="r")
-    ids = {n["id"] for n in graph(conn, a, depth=1)}
-    assert b in ids and c not in ids
 
 
 def test_forward_reference_is_resolved_after_the_full_walk(tmp_path):
@@ -199,4 +181,3 @@ def test_related_entries_carry_no_path_and_no_default_fields(env):
     source = write(conn, cfg, "Source", f"## A\n[[{target}]]\n", repo="r")
     entry, = related(conn, source)
     assert entry == {"id": target, "title": "Target", "direction": "outbound"}
-    assert all("path" not in n for n in graph(conn, source, depth=2))

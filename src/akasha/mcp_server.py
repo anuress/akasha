@@ -125,11 +125,10 @@ def _cap(text: str, limit: int, offset: int = 0) -> tuple[str, int]:
     return window, max(len(text) - offset - len(window), 0)
 
 
-def _at_least(args: dict, name: str, default: int, low: int = 1, high: int | None = None) -> int:
+def _at_least(args: dict, name: str, default: int, low: int = 1) -> int:
     value = args.get(name, default)
-    if not isinstance(value, int) or value < low or (high is not None and value > high):
-        bound = f"{low} to {high}" if high is not None else f"at least {low}"
-        raise ValueError(f"{name} must be {bound}, got {value!r}")
+    if not isinstance(value, int) or value < low:
+        raise ValueError(f"{name} must be at least {low}, got {value!r}")
     return value
 
 
@@ -407,10 +406,7 @@ def _knowledge_timeline(args: dict):
 
 
 def _knowledge_related(args: dict):
-    depth = _at_least(args, "depth", 1, high=5)
     conn, _ = _ctx()
-    if depth > 1:
-        return lk.graph(conn, args["id"], depth=depth)
     return lk.related(conn, args["id"])
 
 
@@ -488,7 +484,7 @@ DESCRIPTIONS = {
         "Documents in the order they were written, optionally for one feature. repo "
         "defaults to the current checkout; '*' means every repo."),
     "knowledge_related": (
-        "Documents linked to this one: citations and backlinks. depth above 1 walks further."),
+        "Documents linked to this one: citations and backlinks."),
     "feature_show": "How many documents carry a feature.",
     "doctor": (
         "What is degraded about this installation. exit_code 0 means healthy; findings are "
@@ -724,8 +720,8 @@ def build_server():
             "feature": feature, "repo": repo, "limit": limit}))
 
     @server.tool(description=DESCRIPTIONS["knowledge_related"])
-    def knowledge_related(id: str, depth: int = 1) -> str:
-        return _json(call_tool("knowledge_related", {"id": id, "depth": depth}))
+    def knowledge_related(id: str) -> str:
+        return _json(call_tool("knowledge_related", {"id": id}))
 
     @server.tool(description=DESCRIPTIONS["feature_show"])
     def feature_show(feature: str) -> str:
