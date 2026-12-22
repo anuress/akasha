@@ -146,7 +146,7 @@ def _parse(line: bytes) -> dict:
     """The message, or {} for anything the daemon should judge rather than us."""
     try:
         message = json.loads(line)
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
     return message if isinstance(message, dict) else {}
 
@@ -161,12 +161,6 @@ def _params(message: dict) -> dict:
     return params if isinstance(params, dict) else {}
 
 
-def _to_client(data: bytes) -> None:
-    view = memoryview(data)
-    while view:
-        view = view[os.write(1, view):]
-
-
 class _Session:
     def __init__(self, cwd: str, timeout: float):
         # Read once: the directory can be deleted while the agent still runs.
@@ -174,6 +168,9 @@ class _Session:
         self.link: socket.socket | None = _connect(cwd, timeout)
         self.timeout = timeout
         self.partial = b""                      # of a reply whose end has not arrived
+        # For the client, written as it takes it: waiting on a client that is itself busy
+        # sending would leave both waiting for the other to read.
+        self.out = bytearray()
         self.pending: dict[str | int, bytes] = {}
         self.resent: set[str | int] = set()
         self.initialize: bytes | None = None
@@ -221,7 +218,7 @@ class _Session:
             if answered is not None and answered == self.initialize:
                 self.greeted = True
             self.resent.discard(_request_id(message))
-        _to_client(whole + newline)
+        self.out += whole + newline
 
     def _send(self, line: bytes) -> None:
         try:
@@ -285,14 +282,13 @@ class _Session:
         self.link = link
         return True
 
-    @staticmethod
-    def _fail(request: str | int, line: bytes, text: str) -> None:
+    def _fail(self, request: str | int, line: bytes, text: str) -> None:
         reply = {"jsonrpc": "2.0", "id": request}
         if _parse(line).get("method") == "tools/call":
             reply["result"] = {"isError": True, "content": [{"type": "text", "text": text}]}
         else:
             reply["error"] = {"code": -32000, "message": text}
-        _to_client(json.dumps(reply).encode() + b"\n")
+        self.out += json.dumps(reply).encode() + b"\n"
 
 
 def run(connect_timeout: float = 10) -> str | None:
@@ -306,7 +302,10 @@ def run(connect_timeout: float = 10) -> str | None:
     try:
         while True:
             watched = [0] if session.link is None else [0, session.link]
-            ready = select.select(watched, [], [])[0]
+            ready, writable, _ = select.select(watched, [1] if session.out else [], [])
+            if writable:
+                # No more than a pipe reported as ready is sure to take without blocking.
+                del session.out[:os.write(1, session.out[:select.PIPE_BUF])]
             # The daemon first: if it died, a request read now must find that out before it
             # is sent, not after.
             if session.link in ready:
@@ -314,6 +313,8 @@ def run(connect_timeout: float = 10) -> str | None:
             if 0 in ready:
                 data = os.read(0, 65536)
                 if not data:
+                    while session.out:
+                        del session.out[:os.write(1, session.out)]
                     return None         # a write still running completes in the daemon
                 *lines, partial = (partial + data).split(b"\n")
                 for line in lines:

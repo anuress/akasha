@@ -1,5 +1,6 @@
 """The `akasha` command. `akasha serve` is settled here, before the CLI is imported: it runs
 once per agent session, and the CLI brings most of the package with it."""
+import os
 import sys
 
 
@@ -20,6 +21,14 @@ def main() -> int:
         from akasha.cli import main as cli
 
         return cli()
+
+    try:
+        os.getcwd()
+    except FileNotFoundError:
+        # A removed worktree. No repo can be derived from it, but the tools still work.
+        print("akasha: the working directory no longer exists; no repo is assumed",
+              file=sys.stderr)
+        os.chdir(os.path.expanduser("~"))
 
     from akasha import proxy
 

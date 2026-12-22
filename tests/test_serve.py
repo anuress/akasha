@@ -101,6 +101,17 @@ def test_a_fallback_that_cannot_be_recorded_is_printed_and_still_serves(serve, h
     assert "event table gone" in _stderr_after_exit(process)
 
 
+def test_serve_starts_in_a_directory_that_was_deleted(serve, home):
+    """Agents are restarted in worktrees that are already gone. There is no repo to derive
+    there, which is no reason to be without the tools."""
+    (home / "gone").mkdir()
+    process = serve("-c", "import os, sys; os.chdir('gone'); os.rmdir('../gone'); "
+                          "sys.argv = ['akasha', 'serve']; "
+                          "from akasha.__main__ import main; sys.exit(main())")
+
+    assert "result" in Client(process.stdout, process.stdin).call("tools/list", {})
+
+
 def test_everything_but_a_bare_serve_goes_to_the_cli(serve, home):
     process = serve("-m", "akasha", "serve", "--help")
     out, _ = process.stdout.read(), process.wait(15)

@@ -7,7 +7,7 @@ import socket
 import stat
 import subprocess
 import sys
-import textwrap
+import threading
 
 import pytest
 from serving import Client, home, until  # noqa: F401 - home is a fixture
@@ -224,6 +224,31 @@ def test_a_session_ends_cleanly_when_the_agent_closes_its_input(proxies):
 
     assert process.wait(10) == 0
     assert process.stderr.read() == b""
+
+
+def test_a_client_that_sends_before_it_reads_is_not_blocked(proxies):
+    """With a reply too big for the pipe still unread, a proxy that waited for it to be
+    taken would stop reading, and the two would wait for each other forever."""
+    client = proxies.client()
+    doc = client.tool("knowledge_write", title="Long", body="x" * 600_000, repo="r")
+    client.start("tools/call", {"name": "knowledge_get", "arguments": {
+        "id": doc["id"], "max_chars": 600_000, "offset": 0}})
+    until(lambda: False, 0.5)           # for the reply to fill the pipe
+    sending = threading.Thread(target=client.start, daemon=True, args=(
+        "tools/call", {"name": "feature_show", "arguments": {"feature": "y" * 600_000}}))
+    sending.start()
+    sending.join(10)
+
+    assert not sending.is_alive(), "the client is stuck sending"
+    ids = {json.loads(client.reader.readline())["id"] for _ in range(2)}
+    assert ids == {client.last_id - 1, client.last_id}
+
+
+def test_a_line_nested_too_deep_to_parse_does_not_end_the_session(proxies):
+    client = proxies.client()
+    client.writer.write(b'{"a":' + b"[" * 100_000 + b"]" * 100_000 + b"}\n")
+
+    assert "result" in client.call("tools/list", {})
 
 
 # --- losing the daemon -----------------------------------------------------------------
