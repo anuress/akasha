@@ -105,6 +105,10 @@ def connect(db_path: Path, busy_timeout_ms: int = 5000) -> sqlite3.Connection:
     # Several agent processes write concurrently; without this, a contended write
     # raises "database is locked" instead of waiting its turn.
     conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
+    # Read through a map of the file rather than by copying pages: a connection lasts one
+    # call and starts with an empty cache, and a vector search reads most of the file. The
+    # size is a ceiling, not an allocation; anything past it is read the ordinary way.
+    conn.execute(f"PRAGMA mmap_size={1024 ** 3}")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.executescript(SCHEMA)
     row = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()

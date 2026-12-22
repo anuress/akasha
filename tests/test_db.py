@@ -84,3 +84,12 @@ def test_document_path_is_unique(tmp_path):
     conn.execute(insert, ("d1",))
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute(insert, ("d2",))
+
+
+def test_a_connection_reads_the_database_through_a_memory_map(tmp_path):
+    """Every tool call opens its own connection, whose page cache starts empty, so without
+    a map each search copies the whole vector table in again, and searches running at once
+    hold each other up doing it."""
+    conn = connect(tmp_path / "s.db")
+
+    assert conn.execute("PRAGMA mmap_size").fetchone()[0] >= 1024 ** 3
