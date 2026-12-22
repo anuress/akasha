@@ -5,6 +5,7 @@ import json
 import math
 import re
 import sqlite3
+from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import date
 
@@ -347,32 +348,43 @@ FOLD_TERMS = 30
 
 
 def _telling_terms(conn: sqlite3.Connection, text: str, shared_by: int) -> list[str]:
-    """The `FOLD_TERMS` terms of `text` that say most about it: frequent in it and rare in
-    the base (TF-IDF). A term in fewer than `shared_by` chunks is left out.
+    """Up to `FOLD_TERMS` words of `text`, those that say most about it: frequent in it and
+    rare in the base (TF-IDF). One in fewer than `shared_by` chunks is left out.
 
-    SQLite does the splitting, because the index holds stems and only its own tokenizer
-    produces the same ones.
+    Forms of a word count together, and SQLite decides which those are, because the index
+    holds stems and only its own tokenizer produces the same ones. What is returned is the
+    word as written: a stem would be stemmed once more by the search, into another term.
     """
-    conn.execute("CREATE VIRTUAL TABLE temp.fold_text USING "
-                 f"fts5(body, tokenize='{FTS_TOKENIZER}')")
+    counts = Counter(re.findall(r"[^\W_]+", text.lower()))
+    words = list(counts)
+    conn.execute("CREATE VIRTUAL TABLE temp.fold_words USING "
+                 f"fts5(word, tokenize='{FTS_TOKENIZER}')")
     try:
         conn.execute("CREATE VIRTUAL TABLE temp.fold_own USING "
-                     "fts5vocab(temp, fold_text, row)")
+                     "fts5vocab(temp, fold_words, instance)")
         conn.execute("CREATE VIRTUAL TABLE temp.fold_base USING "
                      "fts5vocab(main, chunks_fts, row)")
-        conn.execute("INSERT INTO temp.fold_text (body) VALUES (?)", (text,))
-        # CROSS JOIN fixes the order: a lookup per term of the text, not a pass over the
-        # vocabulary of the base.
-        rows = conn.execute(
-            "SELECT own.term, own.cnt, base.doc FROM temp.fold_own own "
-            "CROSS JOIN temp.fold_base base ON base.term = own.term "
-            "WHERE base.doc >= ?", (shared_by,)).fetchall()
+        # One statement, so that thousands of words are not a transaction each.
+        conn.execute("INSERT INTO temp.fold_words (rowid, word) "
+                     "SELECT key, value FROM json_each(?)", (json.dumps(words),))
+        forms: dict[str, list[str]] = {}
+        for row in conn.execute("SELECT term, doc FROM temp.fold_own"):
+            forms.setdefault(row["term"], []).append(words[row["doc"]])
+        chunks = conn.execute("SELECT COUNT(*) c FROM chunks").fetchone()["c"]
+        scored = []
+        for term, written in forms.items():
+            row = conn.execute("SELECT doc FROM temp.fold_base WHERE term = ?",
+                               (term,)).fetchone()
+            if row is None or row["doc"] < shared_by:
+                continue
+            # Another session can delete chunks between the two counts.
+            rarity = math.log(max(chunks, row["doc"]) / row["doc"])
+            often = math.log1p(sum(counts[word] for word in written))
+            scored.append((-often * rarity, written[0]))
     finally:
-        for table in ("fold_base", "fold_own", "fold_text"):
+        for table in ("fold_base", "fold_own", "fold_words"):
             conn.execute(f"DROP TABLE IF EXISTS temp.{table}")
-    chunks = conn.execute("SELECT COUNT(*) c FROM chunks").fetchone()["c"]
-    rows.sort(key=lambda r: (-math.log1p(r["cnt"]) * math.log(chunks / r["doc"]), r["term"]))
-    return [r["term"] for r in rows[:FOLD_TERMS]]
+    return [word for _score, word in sorted(scored)[:FOLD_TERMS]]
 
 
 def _strip_headings(text: str) -> str:
@@ -423,7 +435,7 @@ def link_candidates(
     terms = None
     if strategy == "body":
         query = _strip_headings(body)
-        # A term only the excluded document has can find nothing else.
+        # A term in a single chunk is the excluded document's own and finds nothing else.
         terms = _telling_terms(conn, query, shared_by=1 if exclude_id is None else 2)
     elif strategy == "lede":
         query = f"{title}\n\n{_first_paragraph(body)}"

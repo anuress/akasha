@@ -693,6 +693,25 @@ def test_a_word_is_matched_in_any_of_its_forms(env):
     assert [h.document_id for h in hits] == [target]
 
 
+def test_a_word_whose_stem_has_a_stem_of_its_own_is_found(env):
+    """The index holds `agre` for `agreed`, and searching for `agre` looks up `agr`."""
+    target = add_doc(*env, "Target", "agreed")
+
+    hits = link_candidates(env[0], None, "New", "agreed", limit=5)
+
+    assert [h.document_id for h in hits] == [target]
+
+
+def test_chunks_that_vanish_during_the_check_do_not_fail_it(env):
+    """The index and the chunks are read one after the other, and another session can
+    delete in between."""
+    conn, _ = env
+    conn.execute("DROP TRIGGER chunks_ad")
+    conn.execute("DELETE FROM chunks")
+
+    assert link_candidates(conn, None, "New", "cache restart", limit=5) == []
+
+
 def test_a_rescanned_documents_own_words_do_not_crowd_out_the_shared_ones(env):
     """Its rarest words are the ones only it uses, and they can find nothing but itself."""
     own = " ".join(f"private{i}" for i in range(200))
