@@ -42,8 +42,8 @@ Safety is enforced where the data enters. At index time, secret-shaped strings a
 redacted and known prompt-injection patterns are neutralised before any agent sees the
 text. Both are pattern-based: they catch the common shapes, not every secret. Destructive operations are
 CLI-only; an agent can archive a document, never delete one. There is no account and no
-server, and nothing leaves your machine (the one exception is a small embedding model,
-downloaded once if dense search is on).
+remote server, and nothing leaves your machine (the one exception is a small embedding
+model, downloaded once if dense search is on).
 
 A day with akasha: an agent running in `claude` records the flaky-test cause with
 `knowledge_write`. The next morning an agent in `gemini` is asked about the same flake,
@@ -218,6 +218,22 @@ readable document names, and a staging or backup file an interrupted feed left b
 `doctor` reports the last failed attach of a dataset whose units are still not its own, and
 the `xlsx` extra while an xlsx dataset exists. Search keeps answering from the units already
 stored while either is unresolved, which is why the finding names the re-feed that fixes it.
+
+## The shared server
+
+Agent CLIs start one `akasha serve` per session. Each is a small process that forwards to
+a single background server, so the embedding model is in memory once however many sessions
+are open. The first session starts that server, and it exits after ten minutes with no
+session connected. It listens on a Unix socket in `~/.akasha/run/`, a directory only your
+user can open, and never on a network port.
+
+If the server dies, the open sessions start a new one and carry on. A read that was in
+flight is sent again. A write is not: the agent is told that it may or may not have been
+applied. After an upgrade, new sessions get a server running the new code while open ones
+stay on theirs.
+
+Where the shared server cannot run (Windows, or a home directory path too long for a
+socket), each session gets a server of its own, and `akasha doctor` says why.
 
 ## Hooks
 
