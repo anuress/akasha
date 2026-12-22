@@ -164,7 +164,7 @@ def test_sessions_that_start_together_share_one_daemon(proxies):
     exists to remove."""
     processes = [proxies.scripted("serves") for _ in range(5)]
 
-    assert [proxies.client(p).tool("feature_show") for p in processes] == ["life 1"] * 5
+    assert [proxies.client(p).tool("knowledge_related") for p in processes] == ["life 1"] * 5
     assert len(proxies.spawned()) == 1
 
 
@@ -235,7 +235,7 @@ def test_a_client_that_sends_before_it_reads_is_not_blocked(proxies):
         "id": doc["id"], "max_chars": 600_000, "offset": 0}})
     until(lambda: False, 0.5)           # for the reply to fill the pipe
     sending = threading.Thread(target=client.start, daemon=True, args=(
-        "tools/call", {"name": "feature_show", "arguments": {"feature": "y" * 600_000}}))
+        "tools/call", {"name": "knowledge_related", "arguments": {"feature": "y" * 600_000}}))
     sending.start()
     sending.join(10)
 
@@ -327,7 +327,7 @@ def test_a_request_that_kills_the_daemon_is_retried_once(proxies):
     """Otherwise one bad request restarts the daemon forever, under every session."""
     client = proxies.client(proxies.scripted("dies on a call"))
 
-    reply = client.call("tools/call", {"name": "feature_show", "arguments": {}})
+    reply = client.call("tools/call", {"name": "knowledge_related", "arguments": {}})
 
     assert reply["result"]["isError"] is True
     assert "akasha doctor" in reply["result"]["content"][0]["text"]
@@ -339,12 +339,12 @@ def test_an_exiting_daemon_that_hangs_up_on_a_new_session_is_replaced(proxies):
     """An idle daemon can take a connection in the moment it decides to leave."""
     client = proxies.client(proxies.scripted("hangs up first"))
 
-    assert client.tool("feature_show") == "life 2"
+    assert client.tool("knowledge_related") == "life 2"
 
 
 def test_a_daemon_lost_before_it_answers_initialize_gives_one_answer(proxies):
     client = proxies.client(proxies.scripted("dies on initialize"))
-    client.start("tools/call", {"name": "feature_show", "arguments": {}})
+    client.start("tools/call", {"name": "knowledge_related", "arguments": {}})
 
     _, before = _reply(client, client.last_id)
 
@@ -369,7 +369,7 @@ def test_half_a_reply_never_reaches_the_agent(proxies):
     """The rest of it is lost, and the next message would be glued onto the half."""
     client = proxies.client(proxies.scripted("dies mid-reply"))
 
-    assert client.tool("feature_show") == "life 2"
+    assert client.tool("knowledge_related") == "life 2"
 
 
 def test_a_daemon_that_cannot_come_back_fails_the_request_not_the_session(proxies):
@@ -379,7 +379,7 @@ def test_a_daemon_that_cannot_come_back_fails_the_request_not_the_session(proxie
     lock.unlink()
     lock.mkdir()                        # opening it fails now
 
-    failed = client.call("tools/call", {"name": "doctor", "arguments": {}})
+    failed = client.call("tools/call", {"name": "knowledge_get", "arguments": {}})
     lock.rmdir()
 
     assert "akasha doctor" in failed["result"]["content"][0]["text"]

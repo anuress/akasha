@@ -25,9 +25,7 @@ REPLAY_ID = "akasha-replay"
 
 # What may be sent again when the daemon dies with the answer outstanding. A repeated read
 # can log its event twice, which is harmless.
-READ_TOOLS = frozenset({
-    "knowledge_search", "knowledge_get", "knowledge_fsck", "knowledge_timeline",
-    "knowledge_related", "feature_show", "doctor"})
+READ_TOOLS = frozenset({"knowledge_search", "knowledge_get", "knowledge_related"})
 WRITE_TOOLS = frozenset({
     "knowledge_write", "knowledge_update", "knowledge_append", "knowledge_archive"})
 

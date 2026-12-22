@@ -117,7 +117,7 @@ Search defaults to the repo of the current checkout; `--all` searches every repo
 
 ## Tools
 
-Eleven MCP tools:
+Seven MCP tools:
 
 | Tool | What it does |
 |---|---|
@@ -127,11 +127,10 @@ Eleven MCP tools:
 | `knowledge_update` | Correct a document in place, whole body or one exact span |
 | `knowledge_append` | Append a dated section to a document |
 | `knowledge_archive` | Hide from default search; reversible |
-| `knowledge_fsck` | Integrity check, read-only |
-| `knowledge_timeline` | Documents in the order written |
 | `knowledge_related` | Linked documents: citations and backlinks |
-| `feature_show` | How many documents carry a feature tag |
-| `doctor` | What is degraded about the installation |
+
+The CLI does the rest, among it `akasha doctor`, `akasha knowledge fsck`, `akasha knowledge
+timeline` and `akasha feature show`.
 
 ## The shared server
 

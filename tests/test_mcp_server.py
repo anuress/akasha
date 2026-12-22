@@ -17,8 +17,7 @@ from akasha.mcp_server import TOOLS, call_tool
 
 KEPT_TOOLS = {
     "knowledge_search", "knowledge_get", "knowledge_write", "knowledge_update",
-    "knowledge_append", "knowledge_archive", "knowledge_fsck", "knowledge_timeline",
-    "knowledge_related", "feature_show", "doctor",
+    "knowledge_append", "knowledge_archive", "knowledge_related",
 }
 SECRET_DOC = "## Notes\nauthorization: bearer abcdefghijklmnopqrstuvwxyz123456\ndone\n"
 
@@ -83,7 +82,7 @@ def _schema_chars(tool) -> int:
 def test_the_tool_list_stays_under_its_budget():
     """Every session that loads the server pays for this list in context."""
     total = sum(_schema_chars(t) for t in _listed())
-    assert total <= 5500, f"tool list is {total} chars"
+    assert total <= 4000, f"tool list is {total} chars"
 
 
 def _title_keywords(node, path=""):
@@ -128,11 +127,7 @@ def test_tools_expose_exactly_the_documented_parameters():
                              "replacement", "status", "title"},
         "knowledge_append": {"body", "heading", "id"},
         "knowledge_archive": {"id"},
-        "knowledge_fsck": {"limit"},
-        "knowledge_timeline": {"feature", "limit", "repo"},
         "knowledge_related": {"id"},
-        "feature_show": {"feature"},
-        "doctor": {"limit"},
     }
     assert {t.name: set(t.input_schema["properties"]) for t in _listed()} == documented
 
@@ -141,12 +136,6 @@ def test_search_exposes_query_not_q():
     """One spelling per concept: `q` as well would leave the caller a choice."""
     props = next(t for t in _listed() if t.name == "knowledge_search").input_schema["properties"]
     assert "query" in props and "q" not in props
-
-
-def test_list_tools_defaults_are_the_trimmed_ones():
-    props = {t.name: t.input_schema["properties"] for t in _listed()}
-    assert props["knowledge_fsck"]["limit"]["default"] == 10
-    assert props["knowledge_timeline"]["limit"]["default"] == 15
 
 
 def test_server_instructions_tell_agents_to_search_first_and_record_unprompted():
@@ -404,35 +393,7 @@ def test_related_lists_direct_neighbours_without_paths(env):
     assert {n["id"] for n in one} == {b} and "path" not in one[0]
 
 
-def test_feature_show_counts_documents(env):
-    call_tool("knowledge_write", {"title": "T", "body": "## A\nx", "repo": "r",
-                                  "feature": "proj-100"})
-    assert call_tool("feature_show", {"slug": "proj-100"}) == {"slug": "proj-100",
-                                                               "documents": 1}
-
-
-def test_feature_show_unknown_is_an_error_not_a_traceback(env):
-    assert "unknown feature" in call_tool("feature_show", {"slug": "nope"})["error"]
-
-
 # --- defaults that bound what a caller receives (O7) -----------------------------------
-
-def test_fsck_defaults_to_ten_findings_and_keeps_full_counts(env):
-    for i in range(40):
-        call_tool("knowledge_write", {"title": "Dupe", "body": f"## H\nbody {i}",
-                                      "repo": "r", "feature": "f"})
-    out = call_tool("knowledge_fsck", {})
-    assert len(out["findings"]) == 10
-    assert out["total"] > 10 and out["withheld"] == out["total"] - 10
-    assert sum(out["counts"].values()) == out["total"]
-
-
-def test_timeline_defaults_to_fifteen_entries(env):
-    for i in range(20):
-        call_tool("knowledge_write", {"title": f"D{i}", "body": f"## H\n{i}", "repo": "r"})
-    rows = call_tool("knowledge_timeline", {"repo": "*"})
-    assert len(rows) == 15 and "path" not in rows[0]
-
 
 # --- write guards ----------------------------------------------------------------------
 
@@ -486,42 +447,6 @@ def test_updating_never_writes_a_redaction_into_the_file(env):
 
 # --- doctor ----------------------------------------------------------------------------
 
-def _data_home():
-    home = Path(os.environ["HOME"]) / ".akasha"
-    home.mkdir(mode=0o700)
-    return home
-
-
-def test_doctor_reports_exit_code_and_only_actionable_findings(env, monkeypatch):
-    conn, cfg = env
-    _data_home()
-    monkeypatch.setattr("akasha.doctor.detect_vendors", lambda: [])
-    healthy = call_tool("doctor", {})
-    assert healthy["exit_code"] == 0
-    assert all(f["severity"] != "info" for f in healthy["findings"])
-
-    cfg.embeddings_provider = "model2vec"
-    monkeypatch.setattr("akasha.vectors.available", lambda conn: False)
-    monkeypatch.setattr("importlib.util.find_spec", lambda name: object())
-    degraded = call_tool("doctor", {})
-    assert degraded["exit_code"] == 1
-    assert any(f["kind"] == "vectors" and f["severity"] == "error"
-               for f in degraded["findings"])
-
-
-def test_doctor_output_is_bounded_and_says_what_was_cut(env, monkeypatch):
-    from akasha.config import IndexRoot
-
-    conn, cfg = env
-    _data_home()
-    monkeypatch.setattr("akasha.doctor.detect_vendors", lambda: [])
-    for i in range(60):
-        cfg.index_roots.append(IndexRoot(path=f"/nowhere-{i}", source="serena"))
-    out = call_tool("doctor", {})
-    assert len(out["findings"]) == mcp_server.MAX_FINDINGS
-    assert out["withheld"] == out["total"] - mcp_server.MAX_FINDINGS > 0
-
-
 # --- failures reach the caller as messages and the log as events -----------------------
 
 def test_unknown_get_suggests_search_when_id_does_not_exist(env):
@@ -564,9 +489,9 @@ def test_an_unexpected_exception_is_recorded_and_still_raised(env, monkeypatch):
     def boom(args):
         raise RuntimeError("disk gone")
 
-    monkeypatch.setitem(TOOLS, "knowledge_fsck", boom)
+    monkeypatch.setitem(TOOLS, "knowledge_related", boom)
     with pytest.raises(RuntimeError, match="disk gone"):
-        call_tool("knowledge_fsck", {})
+        call_tool("knowledge_related", {})
     [event] = _events(conn, "tool.failed")
     assert event["phase"] == "handler" and "disk gone" in event["error"]
 
@@ -587,7 +512,7 @@ def test_middleware_records_a_schema_rejection_with_names_only(env):
         raise ValueError("data must have required property 'slug'")
 
     with pytest.raises(ValueError):
-        _through_middleware(_ctx_for("feature_show", {"feature": "secret-value"}), call_next)
+        _through_middleware(_ctx_for("knowledge_related", {"feature": "secret-value"}), call_next)
     [event] = _events(conn, "tool.failed")
     assert event["phase"] == "validate" and event["args"] == ["feature"]
     assert "secret-value" not in json.dumps(event)
@@ -600,7 +525,7 @@ def test_middleware_records_a_rejection_returned_as_a_result(env):
         return {"content": [{"type": "text", "text": "slug\n  Field required"}],
                 "isError": True}
 
-    result = _through_middleware(_ctx_for("feature_show", {"feature": "x"}), call_next)
+    result = _through_middleware(_ctx_for("knowledge_related", {"feature": "x"}), call_next)
     assert result["isError"] is True
     [event] = _events(conn, "tool.failed")
     assert event["phase"] == "validate" and "slug" in event["error"]
@@ -610,10 +535,10 @@ def test_middleware_does_not_double_count_a_handler_failure(env):
     conn, _ = env
 
     async def call_next(_ctx):
-        mcp_server._record_tool_failure("feature_show", "handler", KeyError("x"))
+        mcp_server._record_tool_failure("knowledge_related", "handler", KeyError("x"))
         return {"content": [{"type": "text", "text": "x"}], "isError": True}
 
-    _through_middleware(_ctx_for("feature_show", {}), call_next)
+    _through_middleware(_ctx_for("knowledge_related", {}), call_next)
     assert [e["phase"] for e in _events(conn, "tool.failed")] == ["handler"]
 
 
@@ -641,7 +566,7 @@ def test_middleware_strips_argument_values_from_a_pydantic_error(env):
         Args.model_validate({"feature": "distinctive-value-xyz"})
 
     with pytest.raises(pydantic.ValidationError):
-        _through_middleware(_ctx_for("feature_show", {"feature": "distinctive-value-xyz"}),
+        _through_middleware(_ctx_for("knowledge_related", {"feature": "distinctive-value-xyz"}),
                             call_next)
     [event] = _events(conn, "tool.failed")
     assert "distinctive-value-xyz" not in json.dumps(event)
@@ -762,8 +687,6 @@ def test_the_core_still_lets_the_cli_change_a_convention(env, convention):
 @pytest.mark.parametrize("tool,args", [
     ("knowledge_search", {"q": "x", "limit": 0}),
     ("knowledge_search", {"q": "x", "limit": -3}),
-    ("knowledge_fsck", {"limit": 0}),
-    ("knowledge_timeline", {"limit": 0}),
     ("knowledge_get", {"id": "x", "offset": -1}),
     ("knowledge_search", {"q": "x", "match_mode": "fuzzy"}),
 ])
@@ -790,9 +713,9 @@ def test_a_database_error_returns_a_generic_message(env, monkeypatch):
     def boom(args):
         raise sqlite3.OperationalError("database is locked: /secret/path.db")
 
-    monkeypatch.setitem(TOOLS, "knowledge_fsck", boom)
-    out = call_tool("knowledge_fsck", {})
-    assert out == {"error": "knowledge_fsck failed (OperationalError); run akasha doctor"}
+    monkeypatch.setitem(TOOLS, "knowledge_related", boom)
+    out = call_tool("knowledge_related", {})
+    assert out == {"error": "knowledge_related failed (OperationalError); run akasha doctor"}
 
 
 def test_a_schema_version_mismatch_returns_a_generic_message(tmp_path, monkeypatch):
@@ -803,7 +726,7 @@ def test_a_schema_version_mismatch_returns_a_generic_message(tmp_path, monkeypat
     conn.close()
     cfg = load_config(tmp_path / "absent.toml")
     monkeypatch.setattr("akasha.mcp_server._ctx", lambda: (connect(db), cfg))
-    out = call_tool("knowledge_fsck", {})
+    out = call_tool("knowledge_related", {})
     assert out["error"].endswith("run akasha doctor") and str(tmp_path) not in out["error"]
 
 
@@ -815,7 +738,7 @@ def test_a_validate_event_keeps_field_names_and_no_message_text(env):
                 "1 validation error for xArguments\nslug\n  bad [input_value='a]b-secret', "
                 "input_type=str]"}], "isError": True}
 
-    _through_middleware(_ctx_for("feature_show", {"feature": "a]b-secret"}), call_next)
+    _through_middleware(_ctx_for("knowledge_related", {"feature": "a]b-secret"}), call_next)
     [event] = _events(conn, "tool.failed")
     assert "secret" not in json.dumps(event) and "slug" in event["error"]
 

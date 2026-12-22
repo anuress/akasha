@@ -22,7 +22,6 @@ from akasha import session, vectors
 from akasha.config import Config, load_config
 from akasha.db import SchemaMismatch, connect
 from akasha.events import emit
-from akasha.features import show as feature_show_core
 from akasha.gitctx import resolve_repo
 from akasha.markdown import outline, section_numbers, sections_of, strip_data_uris
 from akasha.markdown import parse_frontmatter as read_frontmatter
@@ -57,9 +56,6 @@ MATCHED_CHARS = 6000
 # A search older than this probably belonged to an earlier question.
 RECENT_SECONDS = 1800
 
-MAX_FINDINGS = 50
-FSCK_LIMIT = 10
-TIMELINE_LIMIT = 15
 # A near-duplicate a few places down the list is common: recall at 15 is noticeably
 # better than at 10 for a few dozen extra tokens.
 FOLD_LIMIT = 15
@@ -392,48 +388,9 @@ def _knowledge_archive(args: dict):
     return {"id": doc_id}
 
 
-def _knowledge_fsck(args: dict):
-    limit = _at_least(args, "limit", FSCK_LIMIT)
-    conn, cfg = _ctx()
-    return fsck.report(conn, cfg, limit)
-
-
-def _knowledge_timeline(args: dict):
-    limit = _at_least(args, "limit", TIMELINE_LIMIT)
-    conn, cfg = _ctx()
-    return kb.timeline(conn, feature=args.get("feature"), repo=_resolved_repo(cfg, args),
-                       limit=limit)
-
-
 def _knowledge_related(args: dict):
     conn, _ = _ctx()
     return lk.related(conn, args["id"])
-
-
-def _feature_show(args: dict):
-    conn, _ = _ctx()
-    return feature_show_core(conn, args["slug"])
-
-
-def doctor_report(findings: list, limit: int = MAX_FINDINGS) -> dict:
-    """Degraded and noteworthy findings, errors first so the cap cannot bury them. Healthy
-    counts are the report, not the signal."""
-    from akasha.doctor import exit_code
-
-    actionable = sorted((f for f in findings if f.severity != "info"),
-                        key=lambda f: 0 if f.severity == "error" else 1)
-    return {"exit_code": exit_code(findings), "total": len(actionable),
-            "findings": [{"kind": f.kind, "severity": f.severity, "detail": f.detail}
-                         for f in actionable[:limit]],
-            "withheld": max(len(actionable) - limit, 0)}
-
-
-def _doctor(args: dict):
-    from akasha.doctor import check
-
-    limit = _at_least(args, "limit", MAX_FINDINGS)
-    conn, cfg = _ctx()
-    return doctor_report(check(cfg, conn), limit)
 
 
 TOOLS = {
@@ -443,11 +400,7 @@ TOOLS = {
     "knowledge_update": _knowledge_update,
     "knowledge_append": _knowledge_append,
     "knowledge_archive": _knowledge_archive,
-    "knowledge_fsck": _knowledge_fsck,
-    "knowledge_timeline": _knowledge_timeline,
     "knowledge_related": _knowledge_related,
-    "feature_show": _feature_show,
-    "doctor": _doctor,
 }
 
 # Written for the agent that reads them in every session: short, and about what to pass.
@@ -477,18 +430,8 @@ DESCRIPTIONS = {
         "body. A match found zero or several times changes nothing and reports the count."),
     "knowledge_append": "Append a dated section to a document. Cheap and cannot overwrite.",
     "knowledge_archive": "Hide a document from default search. Reversible.",
-    "knowledge_fsck": (
-        "Integrity check of the knowledge base; changes nothing. Returns counts per kind, "
-        "the first `limit` findings, and withheld, the number not listed."),
-    "knowledge_timeline": (
-        "Documents in the order they were written, optionally for one feature. repo "
-        "defaults to the current checkout; '*' means every repo."),
     "knowledge_related": (
         "Documents linked to this one: citations and backlinks."),
-    "feature_show": "How many documents carry a feature.",
-    "doctor": (
-        "What is degraded about this installation. exit_code 0 means healthy; findings are "
-        "the errors and notes, errors first."),
 }
 
 # A handler failure the caller can act on is returned as a message; anything else is a
@@ -709,27 +652,9 @@ def build_server():
     def knowledge_archive(id: str) -> str:
         return _json(call_tool("knowledge_archive", {"id": id}))
 
-    @server.tool(description=DESCRIPTIONS["knowledge_fsck"])
-    def knowledge_fsck(limit: int = FSCK_LIMIT) -> str:
-        return _json(call_tool("knowledge_fsck", {"limit": limit}))
-
-    @server.tool(description=DESCRIPTIONS["knowledge_timeline"])
-    def knowledge_timeline(feature: str | None = None, repo: str | None = None,
-                           limit: int = TIMELINE_LIMIT) -> str:
-        return _json(call_tool("knowledge_timeline", {
-            "feature": feature, "repo": repo, "limit": limit}))
-
     @server.tool(description=DESCRIPTIONS["knowledge_related"])
     def knowledge_related(id: str) -> str:
         return _json(call_tool("knowledge_related", {"id": id}))
-
-    @server.tool(description=DESCRIPTIONS["feature_show"])
-    def feature_show(feature: str) -> str:
-        return _json(call_tool("feature_show", {"slug": feature}))
-
-    @server.tool(description=DESCRIPTIONS["doctor"])
-    def doctor(limit: int = MAX_FINDINGS) -> str:
-        return _json(call_tool("doctor", {"limit": limit}))
 
     # Reaches into the framework's private tool registry; losing it only makes schemas
     # larger, so it degrades instead of stopping the server.

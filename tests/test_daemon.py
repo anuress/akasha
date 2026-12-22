@@ -11,7 +11,7 @@ import pytest
 from akasha.db import connect
 from serving import Client, held, home, until  # noqa: F401 - home is a fixture
 
-TOOL_COUNT = 11
+TOOL_COUNT = 7
 RUN = "import asyncio, sys; from akasha import daemon; " \
       "asyncio.run(daemon.run(sys.argv[1], idle_seconds=float(sys.argv[2])))"
 IN_PROCESS = "from akasha.mcp_server import serve; serve()"

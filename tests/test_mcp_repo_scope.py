@@ -65,24 +65,3 @@ def test_search_prefers_the_derived_repo_when_omitted(env, tmp_path, monkeypatch
     monkeypatch.chdir(_git_repo(tmp_path / "sample-repo"))
     hit = call_tool("knowledge_search", {"q": "cap-zzq"})[0]
     assert hit["repo"] == "sample-repo" and "cross_repo" not in hit
-
-
-def _two_repo_timeline(monkeypatch, tmp_path):
-    call_tool("knowledge_write", {"title": "In", "body": "## H\nx", "repo": "sample-repo"})
-    call_tool("knowledge_write", {"title": "Out", "body": "## H\nx", "repo": "other-repo"})
-    monkeypatch.chdir(_git_repo(tmp_path / "sample-repo"))
-
-
-def test_timeline_derives_repo_when_omitted(env, tmp_path, monkeypatch):
-    _two_repo_timeline(monkeypatch, tmp_path)
-    assert [r["title"] for r in call_tool("knowledge_timeline", {})] == ["In"]
-
-
-def test_timeline_explicit_repo_wins(env, tmp_path, monkeypatch):
-    _two_repo_timeline(monkeypatch, tmp_path)
-    assert [r["title"] for r in call_tool("knowledge_timeline", {"repo": "other-repo"})] == ["Out"]
-
-
-def test_timeline_star_means_every_repo(env, tmp_path, monkeypatch):
-    _two_repo_timeline(monkeypatch, tmp_path)
-    assert {r["title"] for r in call_tool("knowledge_timeline", {"repo": "*"})} == {"In", "Out"}
