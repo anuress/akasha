@@ -647,3 +647,66 @@ def test_search_hint_falls_back_to_the_row_when_the_unit_has_no_key(env, tmp_pat
         f'knowledge_feed_get(name="dupes", locator="{unit["locator"]}")')
     assert feed.get_unit(conn, "dupes", unit["locator"]).fields["price"] in {"4", "5"}
 
+
+
+# --- the terms a whole body is searched with ---------------------------------------------
+
+def _common(n: int) -> str:
+    """Prose made of words that every document in these tests shares."""
+    return " ".join(f"common{i % 60}" for i in range(n))
+
+
+def test_a_long_body_is_searched_with_few_terms(env, monkeypatch):
+    """The cost of the query grows with its terms times the chunks they match, and ordinary
+    words match most of the base: a 5 KB document took five seconds to check."""
+    from akasha import search as module
+
+    add_doc(*env, "Common", _common(200))
+    sent = []
+    real = module._run
+    monkeypatch.setattr(module, "_run", lambda conn, expr, **k: sent.append(expr)
+                        or real(conn, expr, **k))
+
+    link_candidates(env[0], None, "New", _common(5000), limit=5)
+
+    assert [expr.count('"') // 2 for expr in sent] == [module.FOLD_TERMS]
+
+
+def test_the_terms_kept_are_the_ones_few_documents_use(env):
+    """The one word that says what a document is about can come last and only once, after
+    hundreds of words that say nothing."""
+    for i in range(40):
+        add_doc(*env, f"Other {i}", _common(200))
+    target = add_doc(*env, "Target", "the incunabula shelf needs dry air")
+
+    hits = link_candidates(env[0], None, "New", _common(2000) + " incunabula", limit=1)
+
+    assert [h.document_id for h in hits] == [target]
+
+
+def test_a_word_is_matched_in_any_of_its_forms(env):
+    """Terms are chosen from the index, which holds stems, and the text holds words."""
+    target = add_doc(*env, "Target", "catalogued manuscripts")
+
+    hits = link_candidates(env[0], None, "New", "Cataloguing: manuscript.", limit=5)
+
+    assert [h.document_id for h in hits] == [target]
+
+
+def test_a_rescanned_documents_own_words_do_not_crowd_out_the_shared_ones(env):
+    """Its rarest words are the ones only it uses, and they can find nothing but itself."""
+    own = " ".join(f"private{i}" for i in range(200))
+    rescanned = add_doc(*env, "Self", own + " incunabula")
+    target = add_doc(*env, "Target", "the incunabula shelf needs dry air")
+
+    hits = link_candidates(env[0], None, "Self", own + " incunabula", limit=5,
+                           exclude_id=rescanned)
+
+    assert [h.document_id for h in hits] == [target]
+
+
+@pytest.mark.parametrize("body", ["", "# Only a heading", "?! -- \"'", "unheard of"])
+def test_a_body_that_shares_no_word_with_the_base_has_no_candidates(env, body):
+    add_doc(*env, "Shelf", "incunabula shelf")
+
+    assert link_candidates(env[0], None, "New", body, limit=5) == []

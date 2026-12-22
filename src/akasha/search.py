@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 from dataclasses import dataclass, replace
 from datetime import date
 
+from akasha.db import FTS_TOKENIZER
 from akasha.features import resolve_feature
 from akasha.links import neighbour_counts
 from akasha.markdown import HEADING
@@ -259,6 +261,7 @@ def search(
     cfg=None,
     exclude_document_id: str | None = None,
     as_of: str | None = None,
+    terms: list[str] | None = None,
 ) -> list[Hit]:
     """Search chunks. `auto` tries strict AND, then degrades to OR rather than
     returning nothing — a four-word question rarely has every word in one chunk.
@@ -272,6 +275,9 @@ def search(
     `exclude_document_id` drops one document at the SQL level, lexical and dense both,
     for `link_candidates` re-scanning a document that is already indexed: a query built
     from its own text would otherwise self-match and never reach a real neighbour.
+
+    `terms` replaces the words of `q` on the lexical side, matched as OR; the dense side
+    still reads `q` whole.
     """
     # Normalize caller vocabulary once so every entry point shares the same semantics.
     # Validate once so every entry point fails alike; otherwise a bad value could silently
@@ -306,6 +312,8 @@ def search(
         attempts.append((_escape(q, "any"), True, False))
         if scoped:
             attempts.append((_escape(q, "any"), True, True))
+    if terms is not None:
+        attempts = [(_escape(" ".join(terms), "any"), True, False)] if terms else []
 
     hits: list[Hit] = []
     for expr, relaxed, widen in attempts:
@@ -331,6 +339,40 @@ def search(
         from akasha.knowledge import touch
         touch(conn, [h.document_id for h in hits])
     return hits
+
+
+# How many terms stand for a whole body. Measured on a real base of 50,000 chunks against
+# the documents each text cites: 30 found as many of them as 200 did, in a fifth of the time.
+FOLD_TERMS = 30
+
+
+def _telling_terms(conn: sqlite3.Connection, text: str, shared_by: int) -> list[str]:
+    """The `FOLD_TERMS` terms of `text` that say most about it: frequent in it and rare in
+    the base (TF-IDF). A term in fewer than `shared_by` chunks is left out.
+
+    SQLite does the splitting, because the index holds stems and only its own tokenizer
+    produces the same ones.
+    """
+    conn.execute("CREATE VIRTUAL TABLE temp.fold_text USING "
+                 f"fts5(body, tokenize='{FTS_TOKENIZER}')")
+    try:
+        conn.execute("CREATE VIRTUAL TABLE temp.fold_own USING "
+                     "fts5vocab(temp, fold_text, row)")
+        conn.execute("CREATE VIRTUAL TABLE temp.fold_base USING "
+                     "fts5vocab(main, chunks_fts, row)")
+        conn.execute("INSERT INTO temp.fold_text (body) VALUES (?)", (text,))
+        # CROSS JOIN fixes the order: a lookup per term of the text, not a pass over the
+        # vocabulary of the base.
+        rows = conn.execute(
+            "SELECT own.term, own.cnt, base.doc FROM temp.fold_own own "
+            "CROSS JOIN temp.fold_base base ON base.term = own.term "
+            "WHERE base.doc >= ?", (shared_by,)).fetchall()
+    finally:
+        for table in ("fold_base", "fold_own", "fold_text"):
+            conn.execute(f"DROP TABLE IF EXISTS temp.{table}")
+    chunks = conn.execute("SELECT COUNT(*) c FROM chunks").fetchone()["c"]
+    rows.sort(key=lambda r: (-math.log1p(r["cnt"]) * math.log(chunks / r["doc"]), r["term"]))
+    return [r["term"] for r in rows[:FOLD_TERMS]]
 
 
 def _strip_headings(text: str) -> str:
@@ -359,14 +401,15 @@ def link_candidates(
     """Fold candidates for a document identified by title + body alone. It need not be
     indexed yet, and normally should not be.
 
-    Two query shapes. `strategy="body"` (the default) searches with the whole body,
-    headings stripped; `strategy="lede"` searches with the title plus the first paragraph.
+    Two query shapes. `strategy="body"` (the default) searches with the most telling terms
+    of the body, headings stripped, and with the embedding of all of it;
+    `strategy="lede"` searches with the title plus the first paragraph.
 
-    A whole-body query finds nothing under strict-AND, so search degrades to OR, and OR
-    rewards vocabulary breadth: length can beat topic. The lede query counters that. The
-    body default favours recall, because near-duplicates share vocabulary heavily and an
-    agent reads a ranked list rather than only rank 1. A missed fold is a depth problem,
-    not a query-shape one: raise `limit`.
+    The body's terms are matched as OR, which rewards vocabulary breadth: length can
+    beat topic. The lede query counters that. The body default favours recall, because
+    near-duplicates share vocabulary heavily and an agent reads a ranked list rather
+    than only rank 1. A missed fold is a depth problem, not a query-shape one: raise
+    `limit`.
 
     Call this before the caller's document is written and indexed, when possible; no
     exclusion is needed then. `exclude_id` covers re-scanning a document that is already
@@ -377,14 +420,17 @@ def link_candidates(
 
     No blanket `except Exception: return []`: a failure here surfaces like any other.
     """
+    terms = None
     if strategy == "body":
         query = _strip_headings(body)
+        # A term only the excluded document has can find nothing else.
+        terms = _telling_terms(conn, query, shared_by=1 if exclude_id is None else 2)
     elif strategy == "lede":
         query = f"{title}\n\n{_first_paragraph(body)}"
     else:
         raise ValueError(f"unknown strategy {strategy!r}; expected 'body' or 'lede'")
     hits = search(conn, query, all_repos=True, limit=limit + 1, cfg=cfg,
-                  exclude_document_id=exclude_id)
+                  exclude_document_id=exclude_id, terms=terms)
     if exclude_id is not None:
         hits = [h for h in hits if h.document_id != exclude_id]
     return hits[:limit]

@@ -12,9 +12,12 @@ SCHEMA_VERSION = 1
 class SchemaMismatch(RuntimeError):
     """The database was built by a different schema version."""
 
+# How chunks_fts splits text into terms, for whoever has to split other text the same way.
+FTS_TOKENIZER = "porter unicode61 remove_diacritics 2"
+
 # Dense vectors live in a vec0 virtual table that vectors.py creates on demand, because it
 # needs the optional sqlite-vec extension.
-SCHEMA = """
+SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS features (
   id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, title TEXT, repo TEXT,
   status TEXT NOT NULL DEFAULT 'active',
@@ -47,7 +50,7 @@ CREATE INDEX IF NOT EXISTS idx_chunks_document ON chunks(document_id);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
   title, heading, body, id UNINDEXED, content='chunks', content_rowid='rowid',
-  tokenize='porter unicode61 remove_diacritics 2'
+  tokenize='{FTS_TOKENIZER}'
 );
 
 CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
