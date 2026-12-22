@@ -68,14 +68,32 @@ def _escape(q: str, mode: str = "all") -> str:
     return (" OR " if mode == "any" else " ").join(terms)
 
 
+def _filters(conn: sqlite3.Connection, source: str | None, kind: str | None,
+             feature: str | None) -> tuple[list[str], list] | None:
+    """The caller's filters as conditions on `d`, the documents table, with their
+    parameters. Both retrievers apply these same ones. None when the feature does not
+    exist, so nothing can match."""
+    conditions: list[str] = []
+    params: list = []
+    for column, value in (("source", source), ("kind", kind)):
+        if value:
+            conditions.append(f"d.{column} = ?")
+            params.append(value)
+    if feature:
+        fid = resolve_feature(conn, feature, create=False)
+        if fid is None:
+            return None
+        conditions.append("d.feature_id = ?")
+        params.append(fid)
+    return conditions, params
+
+
 def _run(
     conn: sqlite3.Connection,
     match_expr: str,
     *,
+    filters: tuple[list[str], list],
     repo: str | None = None,
-    feature: str | None = None,
-    source: str | None = None,
-    kind: str | None = None,
     limit: int = 5,
     include_archived: bool = False,
     all_repos: bool = False,
@@ -103,18 +121,9 @@ def _run(
     if repo and not all_repos:
         sql += " AND d.repo = ?"
         params.append(repo)
-    if source:
-        sql += " AND d.source = ?"
-        params.append(source)
-    if kind:
-        sql += " AND d.kind = ?"
-        params.append(kind)
-    if feature:
-        fid = resolve_feature(conn, feature, create=False)
-        if fid is None:
-            return []
-        sql += " AND d.feature_id = ?"
-        params.append(fid)
+    conditions, values = filters
+    sql += "".join(f" AND {condition}" for condition in conditions)
+    params.extend(values)
     allowed = list(SEARCHABLE_STATUSES) + (["archived"] if include_archived else [])
     sql += f" AND d.status IN ({','.join('?' * len(allowed))})"
     params.extend(allowed)
@@ -230,14 +239,17 @@ def search(
         )
     if not q.strip():
         return []
+    filters = _filters(conn, source, kind, feature)
+    if filters is None:
+        return []
 
     # Fusion needs depth on both sides: a document fusion rescues is one neither retriever
     # ranked highly, so cutting the lexical list to `limit` before merging throws away
     # exactly the candidates RRF exists to promote.
     fusing = cfg is not None
     fetch = limit * 3 if fusing else limit
-    kwargs = dict(repo=repo, feature=feature, source=source, kind=kind,
-                  limit=fetch, include_archived=include_archived, all_repos=all_repos,
+    kwargs = dict(repo=repo, filters=filters, limit=fetch,
+                  include_archived=include_archived, all_repos=all_repos,
                   exclude_document_id=exclude_document_id)
 
     # Attempts in order of trustworthiness. The repo scope is a preference and a strict
@@ -265,7 +277,7 @@ def search(
     # notes because they are full of rare exact identifiers; what it cannot do is
     # paraphrase, and that is the gap fusion closes.
     if fusing:
-        hits = _fuse_with_vectors(conn, cfg, q, hits, repo, all_repos, limit,
+        hits = _fuse_with_vectors(conn, cfg, q, hits, repo, all_repos, limit, filters,
                                    exclude_document_id=exclude_document_id,
                                    include_archived=include_archived)
     hits = _supersession_order(conn, hits)
@@ -369,7 +381,7 @@ def link_candidates(
     return hits[:limit]
 
 
-def _fuse_with_vectors(conn, cfg, q, hits, repo, all_repos, limit,
+def _fuse_with_vectors(conn, cfg, q, hits, repo, all_repos, limit, filters,
                         exclude_document_id: str | None = None,
                         include_archived: bool = False) -> list[Hit]:
     """Reciprocal-rank fusion of the lexical hits with the nearest vectors.
@@ -383,7 +395,7 @@ def _fuse_with_vectors(conn, cfg, q, hits, repo, all_repos, limit,
     if not vectors.enabled(cfg):
         return hits
     dense = vectors.nearest(conn, q, limit=limit * 3,
-                            repo=None if all_repos else repo)
+                            repo=None if all_repos else repo, filters=filters)
     if not dense:
         return hits                      # unavailable, unindexed, or nothing near
 

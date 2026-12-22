@@ -288,11 +288,14 @@ def index_chunks(conn: sqlite3.Connection, cfg: Config, encode=None, dim: int = 
 
 
 def nearest(conn: sqlite3.Connection, query: str, limit: int = 10,
-            repo: str | None = None, encode=None, dim: int = DIM) -> list[str]:
+            repo: str | None = None, encode=None, dim: int = DIM,
+            filters: tuple[list[str], list] = ([], [])) -> list[str]:
     """Chunk ids closest to the query, nearest first. Empty when unavailable.
 
-    The repo filter is applied inside the query rather than after it — that is the
-    reason this lives in SQLite rather than a numpy matrix held in the process.
+    The repo and `filters` (conditions on `d`, the documents table, and their parameters)
+    are applied inside the query rather than after it, where the nearest few could all
+    fail them — that is the reason this lives in SQLite rather than a numpy matrix held in
+    the process.
     """
     if not available(conn):
         return []
@@ -310,6 +313,11 @@ def nearest(conn: sqlite3.Connection, query: str, limit: int = 10,
     if repo:
         sql += " AND repo = ?"
         params.append(repo)
+    conditions, values = filters
+    if conditions:
+        sql += (" AND chunk_id IN (SELECT c.id FROM chunks c JOIN documents d"
+                f" ON d.id = c.document_id WHERE {' AND '.join(conditions)})")
+        params.extend(values)
     try:
         return [r["chunk_id"] for r in conn.execute(sql + " ORDER BY distance", params)]
     except sqlite3.OperationalError:

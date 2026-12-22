@@ -491,3 +491,38 @@ def test_model_load_keeps_hub_progress_bars_off_stderr(monkeypatch):
     _fake_model2vec(monkeypatch, None)
     vectors._encoder()
     assert are_progress_bars_disabled()
+
+
+@pytest.mark.parametrize("filters", [
+    {"kind": "decision"}, {"feature": "renewals"}, {"source": "notes"}])
+def test_a_filter_holds_for_what_only_vectors_find(env, monkeypatch, filters):
+    """Fusion adds documents the keyword side never returned, so a filter applied to that
+    side alone lets every other kind, feature and source back in."""
+    from akasha import vectors
+    from akasha.search import search
+
+    conn, cfg = env
+    monkeypatch.setattr(vectors, "_encoder", _stub_embedder)
+    wanted = conn.execute("SELECT id FROM documents WHERE title = 'Renewal guard'").fetchone()["id"]
+    feature = conn.execute("INSERT INTO features (id, slug, created_at, updated_at)"
+                           " VALUES ('f_1', 'renewals', '', '') RETURNING id").fetchone()["id"]
+    conn.execute("UPDATE documents SET kind='decision', source='notes', feature_id=? WHERE id=?",
+                 (feature, wanted))
+    vectors.index_chunks(conn, cfg, dim=8)
+    unfiltered = search(conn, "cache queue", all_repos=True, cfg=cfg)
+    assert len(unfiltered) == 3, "the fixture must reach the dense side"
+
+    hits = search(conn, "cache queue", all_repos=True, cfg=cfg, **filters)
+
+    assert [h.document_id for h in hits] == [wanted]
+
+
+def test_an_unknown_feature_matches_nothing_on_either_side(env, monkeypatch):
+    from akasha import vectors
+    from akasha.search import search
+
+    conn, cfg = env
+    monkeypatch.setattr(vectors, "_encoder", _stub_embedder)
+    vectors.index_chunks(conn, cfg, dim=8)
+
+    assert search(conn, "cache", all_repos=True, cfg=cfg, feature="never-seen") == []
