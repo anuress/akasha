@@ -120,7 +120,7 @@ def test_tools_expose_exactly_the_documented_parameters():
     """The schema is the caller's whole contract: a parameter that appears without being
     documented here is one a caller may start passing."""
     documented = {
-        "knowledge_search": {"all_repos", "as_of", "feature", "include_archived", "kind",
+        "knowledge_search": {"all_repos", "feature", "include_archived", "kind",
                              "limit", "match_mode", "max_chars", "query", "repo", "source"},
         "knowledge_get": {"id", "max_chars", "offset", "section"},
         "knowledge_write": {"body", "feature", "kind", "new_kind", "repo", "supersedes", "title"},
@@ -803,7 +803,6 @@ def test_related_depth_outside_1_to_5_is_refused(env, depth):
     ("knowledge_timeline", {"limit": 0}),
     ("knowledge_get", {"id": "x", "offset": -1}),
     ("knowledge_search", {"q": "x", "match_mode": "fuzzy"}),
-    ("knowledge_search", {"q": "x", "as_of": "20240101"}),
 ])
 def test_out_of_range_arguments_are_refused(env, tool, args):
     assert "error" in call_tool(tool, args)

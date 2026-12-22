@@ -477,15 +477,6 @@ def test_an_unknown_match_mode_is_refused(tmp_path):
     assert "auto, all, any, or, strict" in str(error.value)
 
 
-@pytest.mark.parametrize("text", ["20240101", "2024-1-1", "garbage", "2024-01-01T00:00"])
-def test_as_of_must_be_a_strict_iso_date(text, tmp_path):
-    """The comparison against invalid_at is textual, so only YYYY-MM-DD compares right."""
-    from akasha.db import connect
-
-    with pytest.raises(ValueError, match="as_of"):
-        search(connect(tmp_path / "s.db"), "x", as_of=text)
-
-
 def test_lexical_hits_keep_a_visible_score_on_a_small_corpus(tmp_path):
     """BM25 on a few short documents is tiny; rounding it to 2 places showed a real
     match as 0.0, which reads as no match."""

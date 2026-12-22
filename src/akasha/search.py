@@ -8,7 +8,6 @@ import sqlite3
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass, replace
-from datetime import date
 
 from akasha.db import FTS_TOKENIZER
 from akasha.features import resolve_feature
@@ -83,7 +82,6 @@ def _run(
     all_repos: bool = False,
     relaxed: bool = False,
     exclude_document_id: str | None = None,
-    as_of: str | None = None,
 ) -> list[Hit]:
     sql = """
       SELECT c.id, c.document_id, c.heading, c.body,
@@ -118,18 +116,9 @@ def _run(
             return []
         sql += " AND d.feature_id = ?"
         params.append(fid)
-    if as_of is not None:
-        # The as-of view replaces the status filter rather than adding to it: status says
-        # what is true now, the interval says when it stopped being true. A document
-        # archived after `as_of` was believed on `as_of`, so it answers; one archived on
-        # or before it does not. NULL invalid_at means the interval is still open,
-        # including hand-archived documents with no known end.
-        sql += " AND (d.invalid_at IS NULL OR d.invalid_at > ?)"
-        params.append(as_of)
-    else:
-        allowed = list(SEARCHABLE_STATUSES) + (["archived"] if include_archived else [])
-        sql += f" AND d.status IN ({','.join('?' * len(allowed))})"
-        params.extend(allowed)
+    allowed = list(SEARCHABLE_STATUSES) + (["archived"] if include_archived else [])
+    sql += f" AND d.status IN ({','.join('?' * len(allowed))})"
+    params.extend(allowed)
     sql += " ORDER BY raw LIMIT ?"
     params.append(limit * 5)
 
@@ -207,18 +196,6 @@ def _supersession_order(conn: sqlite3.Connection, hits: list[Hit]) -> list[Hit]:
     return [hit for _, hit in sorted(enumerate(hits), key=key)]
 
 
-def iso_date(text: str) -> str:
-    """`text` unchanged if it is a strict YYYY-MM-DD date. Validity is compared as text,
-    so a looser spelling (20240101) would compare wrongly rather than fail."""
-    try:
-        if len(text) != 10:
-            raise ValueError
-        date.fromisoformat(text)
-    except ValueError:
-        raise ValueError(f"as_of must be an ISO date (YYYY-MM-DD), got {text!r}") from None
-    return text
-
-
 def search(
     conn: sqlite3.Connection,
     q: str,
@@ -232,17 +209,10 @@ def search(
     match_mode: str = "auto",
     cfg=None,
     exclude_document_id: str | None = None,
-    as_of: str | None = None,
     terms: list[str] | None = None,
 ) -> list[Hit]:
     """Search chunks. `auto` tries strict AND, then degrades to OR rather than
     returning nothing — a four-word question rarely has every word in one chunk.
-
-    `as_of` answers from a validity interval instead of current status: pass an ISO date
-    (YYYY-MM-DD) and a document is in view exactly when its `invalid_at` is unset or later
-    than that date, whatever its status is today. This is how a superseded document stays
-    reachable for the dates it was believed on. `include_archived` is meaningless
-    alongside `as_of`, which decides on the interval alone.
 
     `exclude_document_id` drops one document at the SQL level, lexical and dense both,
     for `link_candidates` re-scanning a document that is already indexed: a query built
@@ -259,8 +229,6 @@ def search(
         raise ValueError(
             f"match_mode must be one of: auto, all, any, or, strict; got {match_mode!r}"
         )
-    if as_of is not None:
-        iso_date(as_of)
     if not q.strip():
         return []
 
@@ -271,7 +239,7 @@ def search(
     fetch = limit * 3 if fusing else limit
     kwargs = dict(repo=repo, feature=feature, source=source, kind=kind,
                   limit=fetch, include_archived=include_archived, all_repos=all_repos,
-                  exclude_document_id=exclude_document_id, as_of=as_of)
+                  exclude_document_id=exclude_document_id)
 
     # Attempts in order of trustworthiness. The repo scope is a preference and a strict
     # match beats a loose one, so a real answer recorded under another repo outranks a
@@ -300,7 +268,7 @@ def search(
     if fusing:
         hits = _fuse_with_vectors(conn, cfg, q, hits, repo, all_repos, limit,
                                    exclude_document_id=exclude_document_id,
-                                   include_archived=include_archived, as_of=as_of)
+                                   include_archived=include_archived)
     hits = _supersession_order(conn, hits)
     hits = hits[:limit]
 
@@ -424,8 +392,7 @@ def link_candidates(
 
 def _fuse_with_vectors(conn, cfg, q, hits, repo, all_repos, limit,
                         exclude_document_id: str | None = None,
-                        include_archived: bool = False,
-                        as_of: str | None = None) -> list[Hit]:
+                        include_archived: bool = False) -> list[Hit]:
     """Reciprocal-rank fusion of the lexical hits with the nearest vectors.
 
     Ranks, not scores: BM25 is unbounded and query-dependent while cosine is [0,1], so
@@ -471,7 +438,7 @@ def _fuse_with_vectors(conn, cfg, q, hits, repo, all_repos, limit,
     for doc in rrf_merge([lexical_docs, dense_docs]):
         chunk_id = best_chunk.get(doc)
         hit = by_id.get(chunk_id) or _hit_for_chunk(
-            conn, chunk_id, include_archived=include_archived, as_of=as_of)
+            conn, chunk_id, include_archived=include_archived)
         if hit is None:
             continue
         fused.append(hit)
@@ -480,8 +447,7 @@ def _fuse_with_vectors(conn, cfg, q, hits, repo, all_repos, limit,
     return fused
 
 
-def _hit_for_chunk(conn, chunk_id: str, include_archived: bool = False,
-                   as_of: str | None = None) -> Hit | None:
+def _hit_for_chunk(conn, chunk_id: str, include_archived: bool = False) -> Hit | None:
     """Materialise a Hit for a chunk only vector search found.
 
     Takes `include_archived` because the lexical side already applied it in SQL: without
@@ -491,22 +457,16 @@ def _hit_for_chunk(conn, chunk_id: str, include_archived: bool = False,
     """
     row = conn.execute(
         "SELECT c.id, c.document_id, c.heading, c.body, d.path, d.repo, d.status,"
-        " d.invalid_at, f.slug AS feature_slug"
+        " f.slug AS feature_slug"
         " FROM chunks c"
         " JOIN documents d ON d.id = c.document_id"
         " LEFT JOIN features f ON f.id = d.feature_id"
         " WHERE c.id = ? AND d.deleted_at IS NULL", (chunk_id,)).fetchone()
     if row is None:
         return None
-    if as_of is not None:
-        # The dense side's half of the as-of filter, so one query cannot answer two ways
-        # depending on which retriever hit it.
-        if row["invalid_at"] is not None and row["invalid_at"] <= as_of:
-            return None
-    else:
-        allowed = SEARCHABLE_STATUSES + (("archived",) if include_archived else ())
-        if row["status"] not in allowed:
-            return None
+    allowed = SEARCHABLE_STATUSES + (("archived",) if include_archived else ())
+    if row["status"] not in allowed:
+        return None
     return Hit(id=row["id"], document_id=row["document_id"], score=0.0,
                repo=row["repo"], feature=row["feature_slug"], path=row["path"],
                heading=row["heading"] or "", text=row["body"])

@@ -121,7 +121,7 @@ Eleven MCP tools:
 
 | Tool | What it does |
 |---|---|
-| `knowledge_search` | Ranked chunks; current repo first, OR retry when strict finds nothing, `as_of` date |
+| `knowledge_search` | Ranked chunks; current repo first, OR retry when strict finds nothing |
 | `knowledge_get` | One document by id; a long one as an outline plus the sections your search hit, `section=N` for one |
 | `knowledge_write` | New document; lists fold candidates and can supersede older ones |
 | `knowledge_update` | Correct a document in place, whole body or one exact span |

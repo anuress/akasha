@@ -170,28 +170,25 @@ def index_path(
     except ValueError:
         kind, kind_fallback = "reference", 1
     status = meta.get("status") or "active"
-    # Set unconditionally: a date removed from the frontmatter must leave the column, or
-    # a rebuild keeps an invalidation the file no longer claims.
-    invalid_at = meta.get("invalid_at")
 
     if existing:
         # deleted_at is cleared unconditionally: reaching here means the file is on disk,
         # which is the only fact the tombstone ever asserted.
         conn.execute(
             "UPDATE documents SET title=?, repo=?, feature_id=?, kind=?, status=?, supersedes=?,"
-            " invalid_at=?, mtime=?, size=?, indexed_at=?, updated_at=?, deleted_at=NULL"
+            " mtime=?, size=?, indexed_at=?, updated_at=?, deleted_at=NULL"
             " WHERE id=?",
-            (title, repo, feature_id, kind, status, supersedes, invalid_at, mtime, size,
+            (title, repo, feature_id, kind, status, supersedes, mtime, size,
              now(), now(), doc_id),
         )
         conn.execute("DELETE FROM chunks WHERE document_id = ?", (doc_id,))
     else:
         conn.execute(
             "INSERT INTO documents (id, source, path, title, repo, feature_id, kind, status,"
-            " supersedes, invalid_at, mtime, size, indexed_at, created_at, updated_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " supersedes, mtime, size, indexed_at, created_at, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (doc_id, source, str(path), title, repo, feature_id, kind, status,
-             supersedes, invalid_at, mtime, size, now(), now(), now()),
+             supersedes, mtime, size, now(), now(), now()),
         )
 
     for c in chunk_body(body):

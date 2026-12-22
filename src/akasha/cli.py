@@ -18,7 +18,7 @@ from akasha.db import connect
 from akasha.features import add_alias, list_features, resolve_feature, show as feature_show
 from akasha.gitctx import git_context, resolve_repo
 from akasha.index import forget, index_all
-from akasha.search import iso_date, search as do_search
+from akasha.search import search as do_search
 
 # Failures a person can act on are printed as one line, never a traceback.
 EXPECTED_ERRORS = (ValueError, KeyError, PermissionError, kb.StaleWrite, kb.ReadOnlySource,
@@ -157,13 +157,6 @@ def _repo_feature(cfg, args, conn):
     return repo, feature
 
 
-def _iso_date(text: str) -> str:
-    try:
-        return iso_date(text)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"{text!r} is not an ISO date (YYYY-MM-DD)")
-
-
 def _capped(hit, cap: int | None) -> dict:
     if cap is None or len(hit.text) <= cap:
         return hit.as_dict()
@@ -176,7 +169,7 @@ def cmd_search(args) -> int:
     hits = do_search(conn, args.query, cfg=cfg, repo=repo, feature=feature,
                      source=args.source, kind=args.kind, limit=args.limit,
                      include_archived=args.include_archived, all_repos=args.all,
-                     match_mode=args.match_mode, as_of=args.as_of)
+                     match_mode=args.match_mode)
     cap = args.max_chars
     if args.json:
         print(json.dumps([_capped(h, cap) for h in hits], indent=2))
@@ -603,8 +596,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=int, default=5, help="how many hits to return (default 5)")
     p.add_argument("--include-archived", action="store_true",
                    help="include documents hidden from default search")
-    p.add_argument("--as-of", type=_iso_date, metavar="DATE",
-                   help="answer from documents valid on this ISO date (YYYY-MM-DD)")
     p.add_argument("--all", action="store_true", help="search every repo, not just this one")
     p.add_argument("--match", dest="match_mode", choices=["auto", "all", "any", "or", "strict"], default="auto",
                    help="auto retries as OR when strict AND finds nothing")

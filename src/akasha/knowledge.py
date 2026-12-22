@@ -259,7 +259,7 @@ def write(
     conn.commit()
     return doc_id
 
-SETTABLE_FIELDS = frozenset({"title", "status", "kind", "feature", "invalid_at", "supersedes"})
+SETTABLE_FIELDS = frozenset({"title", "status", "kind", "feature", "supersedes"})
 
 def update(
     conn: sqlite3.Connection,
@@ -343,12 +343,9 @@ def archive(conn: sqlite3.Connection, cfg: Config, doc_id: str) -> str:
     that never reached the frontmatter is undone the moment anything touches the document,
     since index.py re-reads `status` from the file and skips one whose mtime has not moved.
 
-    Also stamps `invalid_at`, the end of the validity interval `search(as_of=...)` answers
-    by, through the same write for the same reason. Supersession reaches this path too:
-    write() archives each document it supersedes.
+    Supersession reaches this path too: write() archives each document it supersedes.
     """
-    return update(conn, cfg, doc_id, status="archived",
-                  invalid_at=date.today().isoformat())
+    return update(conn, cfg, doc_id, status="archived")
 
 def touch(conn: sqlite3.Connection, document_ids: list[str]) -> None:
     """Reinforcement: a document that keeps being found is not cold. Best-effort.

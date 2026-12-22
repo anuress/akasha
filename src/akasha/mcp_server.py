@@ -27,7 +27,7 @@ from akasha.features import show as feature_show_core
 from akasha.gitctx import resolve_repo
 from akasha.markdown import outline, section_numbers, sections_of, strip_data_uris
 from akasha.markdown import parse_frontmatter as read_frontmatter
-from akasha.search import iso_date, link_candidates, search as do_search
+from akasha.search import link_candidates, search as do_search
 from akasha.security import redact, scrub_injection
 
 
@@ -136,16 +136,13 @@ def _at_least(args: dict, name: str, default: int, low: int = 1, high: int | Non
 
 def _knowledge_search(args: dict):
     limit = _at_least(args, "limit", 5)
-    if args.get("as_of") is not None:
-        iso_date(args["as_of"])
     conn, cfg = _ctx()
     repo = _resolved_repo(cfg, args)
     hits = do_search(
         conn, args["q"], cfg=cfg, repo=repo, feature=args.get("feature"),
         source=args.get("source"), kind=args.get("kind"), limit=limit,
         include_archived=args.get("include_archived", False),
-        all_repos=args.get("all_repos", False), match_mode=args.get("match_mode", "auto"),
-        as_of=args.get("as_of"))
+        all_repos=args.get("all_repos", False), match_mode=args.get("match_mode", "auto"))
     max_chars = args.get("max_chars", MAX_HIT_CHARS)
 
     sections = _section_index(conn, hits)
@@ -467,7 +464,7 @@ DESCRIPTIONS = {
         "question is not about this checkout. A strict match that finds nothing is retried "
         "as OR (relaxed marks those). Text is capped at max_chars; withheld_chars says how "
         "much was cut. neighbours counts linked documents: when above 0, knowledge_related "
-        "may help. as_of (YYYY-MM-DD) answers from what was valid then."),
+        "may help."),
     "knowledge_get": (
         "Fetch one document by id. Over 8000 chars: its opening, an outline and the "
         "sections your last search hit; pass section=N for one section, or "
@@ -675,11 +672,11 @@ def build_server():
                          source: str | None = None, kind: str | None = None,
                          limit: int = 5, include_archived: bool = False,
                          all_repos: bool = False, match_mode: str = "auto",
-                         max_chars: int = MAX_HIT_CHARS, as_of: str | None = None) -> str:
+                         max_chars: int = MAX_HIT_CHARS) -> str:
         return _json(call_tool("knowledge_search", {
             "q": query, "repo": repo, "feature": feature, "source": source, "kind": kind,
             "limit": limit, "include_archived": include_archived, "all_repos": all_repos,
-            "match_mode": match_mode, "max_chars": max_chars, "as_of": as_of}))
+            "match_mode": match_mode, "max_chars": max_chars}))
 
     @server.tool(description=DESCRIPTIONS["knowledge_get"])
     def knowledge_get(id: str, max_chars: int | None = None, offset: int | None = None,

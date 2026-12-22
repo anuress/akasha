@@ -32,10 +32,6 @@ CREATE TABLE IF NOT EXISTS documents (
   -- mtime and size together say a file is unchanged, so the indexer can skip it without
   -- reading it.
   mtime REAL, size INTEGER, indexed_at TEXT,
-  -- End of the validity interval: the date an archive or supersession took the document
-  -- out of search. NULL means still open. Mirrored in frontmatter, since the database
-  -- is rebuilt from files.
-  invalid_at TEXT,
   last_accessed TEXT, access_count INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT
 );
