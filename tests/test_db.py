@@ -93,3 +93,14 @@ def test_a_connection_reads_the_database_through_a_memory_map(tmp_path):
     conn = connect(tmp_path / "s.db")
 
     assert conn.execute("PRAGMA mmap_size").fetchone()[0] >= 1024 ** 3
+
+
+def test_an_existing_database_opens_while_another_process_writes(tmp_path):
+    """Opening one used to write to it, so every search needed the write lock."""
+    path = tmp_path / "s.db"
+    writer = connect(path)
+    writer.execute("BEGIN IMMEDIATE")
+
+    conn = connect(path, busy_timeout_ms=50)
+
+    assert conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 0

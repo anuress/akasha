@@ -20,7 +20,7 @@ from akasha import knowledge as kb
 from akasha import links as lk
 from akasha import session, vectors
 from akasha.config import Config, load_config
-from akasha.db import SchemaMismatch, connect
+from akasha.db import SchemaMismatch, brief_wait, connect
 from akasha.events import emit
 from akasha.gitctx import resolve_repo
 from akasha.markdown import outline, section_numbers, sections_of, strip_data_uris
@@ -128,6 +128,16 @@ def _at_least(args: dict, name: str, default: int, low: int = 1) -> int:
     return value
 
 
+def _log_read(conn, kind: str, **payload) -> None:
+    """Record what a read did. The answer is already in hand, so a database locked by a
+    writer costs the entry and says so on stderr."""
+    try:
+        with brief_wait(conn):
+            emit(conn, kind, **payload)
+    except sqlite3.OperationalError as exc:
+        print(f"akasha: {kind} not recorded: {exc}", file=sys.stderr)
+
+
 def _knowledge_search(args: dict):
     limit = _at_least(args, "limit", 5)
     conn, cfg = _ctx()
@@ -155,7 +165,7 @@ def _knowledge_search(args: dict):
         # scrubbed on the way out: a live instruction-shaped span must not reach the caller.
         text, fired = scrub_injection(h.text)
         if fired:
-            emit(conn, "security.injection", document=h.document_id, path=h.path, rules=fired)
+            _log_read(conn, "security.injection", document=h.document_id, path=h.path, rules=fired)
         text, withheld = _cap(text, max_chars)
         hit = dataclasses.replace(h, text=text).as_dict(withheld)
         # Set after as_dict, which drops falsy values: section 0 is real. A reindex between
@@ -171,10 +181,10 @@ def _knowledge_search(args: dict):
 
     # The query is user text, so it passes through the same redaction as other output.
     query_text, _ = redact(args["q"])
-    emit(conn, "knowledge.searched", query=query_text, ids=[h.document_id for h in hits],
-         count=len(hits),
-         mode="all_repos" if args.get("all_repos") else ("repo" if repo else "default"),
-         match_mode=args.get("match_mode", "auto"))
+    _log_read(conn, "knowledge.searched", query=query_text,
+              ids=[h.document_id for h in hits], count=len(hits),
+              mode="all_repos" if args.get("all_repos") else ("repo" if repo else "default"),
+              match_mode=args.get("match_mode", "auto"))
     return out
 
 
@@ -210,7 +220,7 @@ def _knowledge_get(args: dict):
         return {"error": kb.unknown_document_message(args["id"])}
     text, redacted, fired = kb.readable(row["path"], cfg)
     if fired:
-        emit(conn, "security.injection", document=row["id"], path=row["path"], rules=fired)
+        _log_read(conn, "security.injection", document=row["id"], path=row["path"], rules=fired)
     explicit = args.get("max_chars") is not None or args.get("offset") is not None
     max_chars = MAX_DOC_CHARS if args.get("max_chars") is None else _at_least(
         args, "max_chars", MAX_DOC_CHARS)
@@ -271,7 +281,7 @@ def _knowledge_get(args: dict):
                    "chars": chars}
         if offset:
             payload["offset"] = offset
-        emit(conn, "knowledge.read", **payload)
+        _log_read(conn, "knowledge.read", **payload)
     return result
 
 

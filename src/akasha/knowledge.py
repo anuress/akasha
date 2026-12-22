@@ -11,7 +11,7 @@ from pathlib import Path
 
 from akasha.config import Config
 from akasha.kinds import canonical_kind
-from akasha.db import new_id, now, transaction
+from akasha.db import brief_wait, new_id, now, transaction
 from akasha.markdown import parse_frontmatter, render
 from akasha.security import redact, scrub_injection
 
@@ -318,20 +318,21 @@ def touch(conn: sqlite3.Connection, document_ids: list[str]) -> None:
     must never fail that read. The failure is recorded as an event rather than swallowed,
     so a counter that stopped counting is visible.
     """
-    try:
-        for document_id in set(document_ids):
-            conn.execute(
-                "UPDATE documents SET last_accessed=?, access_count=access_count+1 WHERE id=?",
-                (now(), document_id))
-        conn.commit()
-    except Exception as exc:                                     # noqa: BLE001
-        # If the connection is the thing that failed, even the event cannot be written.
+    with brief_wait(conn):
         try:
-            from akasha.events import emit
-            emit(conn, "knowledge.touch_failed", error=str(exc),
-                 count=len(set(document_ids)))
-        except Exception:                                        # noqa: BLE001
-            pass
+            for document_id in set(document_ids):
+                conn.execute(
+                    "UPDATE documents SET last_accessed=?, access_count=access_count+1 WHERE id=?",
+                    (now(), document_id))
+            conn.commit()
+        except Exception as exc:                                     # noqa: BLE001
+            # If the connection is the thing that failed, even the event cannot be written.
+            try:
+                from akasha.events import emit
+                emit(conn, "knowledge.touch_failed", error=str(exc),
+                     count=len(set(document_ids)))
+            except Exception:                                        # noqa: BLE001
+                pass
 
 def stale(
     conn: sqlite3.Connection, older_than_days: int = 180, never_accessed_only: bool = False

@@ -1,7 +1,7 @@
 import asyncio
 import json
-import os
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1079,3 +1079,22 @@ def test_search_memory_expires_and_the_next_search_sweeps_the_old_entry(env, mon
     assert "sections" not in stale
     assert big["id"] not in agent.recent
     assert other["id"] in agent.recent
+
+
+def test_reads_answer_while_another_process_writes(env):
+    """A read logs its own use. A busy writer may cost that log entry, never the answer or
+    the seconds a write is allowed to wait."""
+    conn, _ = env
+    doc_id = call_tool("knowledge_write",
+                       {"title": "T", "body": "## H\nlockedtoken", "repo": "r"})["id"]
+    file = conn.execute("PRAGMA database_list").fetchone()["file"]
+    writer = connect(Path(file))
+    writer.execute("BEGIN IMMEDIATE")
+    started = time.monotonic()
+
+    hits = call_tool("knowledge_search", {"q": "lockedtoken", "all_repos": True})
+    read = call_tool("knowledge_get", {"id": doc_id})
+
+    assert [h["document_id"] for h in hits] == [doc_id]
+    assert "lockedtoken" in read["text"]
+    assert time.monotonic() - started < 3

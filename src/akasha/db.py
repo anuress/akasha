@@ -106,6 +106,18 @@ def transaction(conn: sqlite3.Connection):
     conn.commit()
 
 
+@contextmanager
+def brief_wait(conn: sqlite3.Connection, ms: int = 250):
+    """For what a read logs about itself: a busy writer may cost the log entry, not hold up
+    the answer for as long as a write is allowed to wait."""
+    before = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    conn.execute(f"PRAGMA busy_timeout={min(before, ms)}")
+    try:
+        yield
+    finally:
+        conn.execute(f"PRAGMA busy_timeout={before}")
+
+
 def connect(db_path: Path, busy_timeout_ms: int = 5000) -> sqlite3.Connection:
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -120,16 +132,18 @@ def connect(db_path: Path, busy_timeout_ms: int = 5000) -> sqlite3.Connection:
     # size is a ceiling, not an allocation; anything past it is read the ordinary way.
     conn.execute(f"PRAGMA mmap_size={1024 ** 3}")
     conn.execute("PRAGMA foreign_keys=ON")
-    conn.executescript(SCHEMA)
-    row = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-    if row and row["value"] != str(SCHEMA_VERSION):
+    # Only a new database is written to here: every search opens one, and must not need the
+    # write lock for it.
+    known = conn.execute("SELECT 1 FROM sqlite_master WHERE name='meta'").fetchone()
+    row = known and conn.execute(
+        "SELECT value FROM meta WHERE key='schema_version'").fetchone()
+    if row is None:
+        conn.executescript(SCHEMA)
+        conn.execute("INSERT INTO meta (key, value) VALUES ('schema_version', ?)"
+                     " ON CONFLICT(key) DO NOTHING", (str(SCHEMA_VERSION),))
+    elif row["value"] != str(SCHEMA_VERSION):
         conn.close()
         raise SchemaMismatch(
             f"{db_path} has schema version {row['value']}, expected {SCHEMA_VERSION}. "
             "The db is derived from markdown: delete it and run `akasha index`.")
-    conn.execute(
-        "INSERT INTO meta (key, value) VALUES ('schema_version', ?)"
-        " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (str(SCHEMA_VERSION),),
-    )
     return conn
