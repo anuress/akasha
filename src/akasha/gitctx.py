@@ -26,8 +26,8 @@ def _git(args: list[str], cwd: Path) -> str | None:
 # it is in, so one git call answers every later derivation. Only hits are stored: a
 # directory outside a repo may become one. The branch is deliberately not part of this,
 # because it changes while the process runs.
-# Known limit: a hit lives for the process, so a repo created inside an already-cached
-# directory, or a worktree removed, is not seen until restart.
+# Known limit: a hit lives until a session next starts there, so a repo created inside an
+# already-cached directory, or a worktree removed, is not seen before that.
 _ROOTS: dict[str, Path] = {}
 
 
@@ -44,8 +44,10 @@ def repo_root(cwd: Path) -> Path | None:
     """
     cwd = Path(cwd).resolve()
     key = str(cwd)
-    if key in _ROOTS:
-        return _ROOTS[key]
+    # One read: another thread's `forget_root` can land between a check and a lookup.
+    cached = _ROOTS.get(key)
+    if cached is not None:
+        return cached
     out = _git(["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir",
                 "--show-toplevel"], cwd)
     lines = out.splitlines() if out else []
@@ -56,6 +58,11 @@ def repo_root(cwd: Path) -> Path | None:
     root = Path(common).parent if Path(git_dir) != Path(common) else Path(top)
     _ROOTS[key] = root
     return root
+
+
+def forget_root(cwd: Path) -> None:
+    """Look this directory's checkout up again, for a session that is just starting."""
+    _ROOTS.pop(str(Path(cwd).resolve()), None)
 
 
 def feature_from_branch(branch: str | None) -> str | None:
