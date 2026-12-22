@@ -48,9 +48,10 @@ def _fingerprint(package: Path, installed: Path) -> str:
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:12]
 
 
-def socket_path() -> Path:
+def socket_path(home: Path | None = None) -> Path:
+    """Where the daemon for the code on disk listens."""
     build = _fingerprint(Path(__file__).parent, Path(sysconfig.get_path("purelib")))
-    return Path.home() / ".akasha" / "run" / f"{build}.sock"
+    return (home or Path.home()) / ".akasha" / "run" / f"{build}.sock"
 
 
 def unsupported(path: Path) -> str | None:
@@ -60,6 +61,16 @@ def unsupported(path: Path) -> str | None:
     if len(os.fsencode(path)) > MAX_SOCKET_PATH:
         return f"{path} is too long for a Unix socket"
     return None
+
+
+def listening(path: Path) -> bool:
+    """Whether a daemon answers there. Its files prove nothing: a killed one leaves them."""
+    with socket.socket(socket.AF_UNIX) as probe:
+        try:
+            probe.connect(str(path))
+        except (FileNotFoundError, ConnectionError):
+            return False
+    return True
 
 
 def _command(path: Path) -> list[str]:

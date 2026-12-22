@@ -25,7 +25,7 @@ Homepage = "https://github.com/anuress/akasha"
 Repository = "https://github.com/anuress/akasha"
 
 [project.scripts]
-akasha = "akasha.cli:main"
+akasha = "akasha.__main__:main"
 
 [project.optional-dependencies]
 # Dense retrieval. Optional: akasha searches lexically without it.

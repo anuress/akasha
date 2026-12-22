@@ -1,6 +1,9 @@
 import json
 import os
+import socket
 import sys
+import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -327,7 +330,70 @@ def test_recent_tool_failures_are_a_note(env):
     assert doctor.exit_code(findings) == 0
 
 
-def test_the_report_stays_short_on_a_healthy_install(env):
+# --- the shared server ---------------------------------------------------------------
+
+@pytest.fixture
+def daemon_at(monkeypatch):
+    """Point doctor at a socket path of the test's choosing, short enough to bind."""
+    from akasha import proxy
+
+    with tempfile.TemporaryDirectory(prefix="ak-", dir="/tmp") as directory:
+        path = Path(directory) / "a.sock"
+        monkeypatch.setattr(proxy, "socket_path", lambda home=None: path)
+        yield path
+
+
+def _daemon(findings):
+    [finding] = [f for f in findings if f.kind == "daemon"]
+    return finding
+
+
+def test_a_listening_daemon_is_reported_with_its_pid(env, daemon_at):
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(daemon_at))
+    listener.listen()
+    daemon_at.with_suffix(".pid").write_text("4321")
+
+    finding = _daemon(_run(env))
+    listener.close()
+
+    assert (finding.severity, "running (pid 4321)" in finding.detail) == ("info", True)
+
+
+def test_a_pid_file_without_a_listener_is_not_a_running_daemon(env, daemon_at):
+    """A killed daemon leaves both files behind."""
+    left = socket.socket(socket.AF_UNIX)
+    left.bind(str(daemon_at))
+    left.close()
+    daemon_at.with_suffix(".pid").write_text(str(os.getpid()))
+
+    assert "daemon" not in _kinds(_run(env))
+
+
+def test_a_machine_that_cannot_share_a_server_is_told_why(env, daemon_at, monkeypatch):
+    monkeypatch.setattr("akasha.proxy.MAX_SOCKET_PATH", 5)
+
+    finding = _daemon(_run(env))
+
+    assert finding.severity == "note"
+    assert "too long" in finding.detail
+
+
+def test_a_recent_fallback_is_a_note_with_its_reason_and_an_old_one_is_not(env, daemon_at):
+    """The session that fell back printed why, where nobody reads it."""
+    conn, _, _ = env
+    emit(conn, "serve.fallback", reason="an old reason")
+    conn.execute("UPDATE events SET ts = '2020-01-01T00:00:00+00:00'")
+    assert "serve_fallback" not in _kinds(_run(env))
+
+    emit(conn, "serve.fallback", reason="no luck")
+    [finding] = [f for f in _run(env) if f.kind == "serve_fallback"]
+
+    assert finding.severity == "note"
+    assert "no luck" in finding.detail
+
+
+def test_the_report_stays_short_on_a_healthy_install(env, daemon_at):
     assert len(_run(env)) <= 4
 
 

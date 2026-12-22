@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from akasha import feed, feed_store, vectors
+from akasha import feed, feed_store, proxy, vectors
 from akasha.config import Config
 from akasha.db import SCHEMA_VERSION
 from akasha.fsck import cached_error_count, dataset_documents
@@ -218,6 +218,32 @@ def _failures(conn: sqlite3.Connection) -> list[Finding]:
                     f"{failed} tool failure(s) in 7 days; `akasha knowledge stats`")]
 
 
+def _daemon(home: Path) -> list[Finding]:
+    path = proxy.socket_path(home)
+    reason = proxy.unsupported(path)
+    if reason:
+        return [Finding("daemon", "note", f"every session gets its own server: {reason}")]
+    if not proxy.listening(path):
+        return []               # nothing to act on: the next session starts it
+    try:
+        pid = path.with_suffix(".pid").read_text()
+    except OSError:
+        pid = "unknown"
+    return [Finding("daemon", "info", f"running (pid {pid})")]
+
+
+def _serve_fallback(conn: sqlite3.Connection) -> list[Finding]:
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+    rows = conn.execute(
+        "SELECT payload FROM events WHERE kind='serve.fallback' AND ts >= ? ORDER BY ts DESC",
+        (cutoff,)).fetchall()
+    if not rows:
+        return []
+    return [Finding("serve_fallback", "note",
+                    f"{len(rows)} session(s) in 7 days ran without the shared server; last "
+                    f"reason: {json.loads(rows[0]['payload'])['reason']}")]
+
+
 def _dataset_attach(conn: sqlite3.Connection, cfg: Config,
                     datasets: list[tuple[str, Path, dict, list[str]]]) -> list[Finding]:
     """The last attach failure of each dataset whose units are still not its own.
@@ -306,6 +332,8 @@ def check(cfg: Config, conn: sqlite3.Connection, home: Path | None = None,
         ("conventions", lambda: _conventions(conn)),
         ("vectors", lambda: [_vectors(cfg, conn)]),
         ("mcp", lambda: _integrations(home)),
+        ("daemon", lambda: _daemon(home)),
+        ("serve_fallback", lambda: _serve_fallback(conn)),
         ("permissions", lambda: _permissions(data_home)),
         ("fsck", lambda: _fsck(conn)),
         ("tool_failures", lambda: _failures(conn)),
