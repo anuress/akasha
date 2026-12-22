@@ -702,6 +702,17 @@ def test_a_word_whose_stem_has_a_stem_of_its_own_is_found(env):
     assert [h.document_id for h in hits] == [target]
 
 
+@pytest.mark.parametrize("word", ["e\u0301clair", "\u0915\u093f\u0924\u093e\u092c"],
+                         ids=["decomposed-accent", "devanagari"])
+def test_a_word_with_combining_marks_stays_whole(env, word):
+    """The index keeps a mark with its letter, so a word cut there matches nothing."""
+    target = add_doc(*env, "Target", word)
+
+    hits = link_candidates(env[0], None, "New", word, limit=5)
+
+    assert [h.document_id for h in hits] == [target]
+
+
 def test_chunks_that_vanish_during_the_check_do_not_fail_it(env):
     """The index and the chunks are read one after the other, and another session can
     delete in between."""

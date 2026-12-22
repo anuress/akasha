@@ -5,6 +5,7 @@ import json
 import math
 import re
 import sqlite3
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import date
@@ -355,7 +356,10 @@ def _telling_terms(conn: sqlite3.Connection, text: str, shared_by: int) -> list[
     holds stems and only its own tokenizer produces the same ones. What is returned is the
     word as written: a stem would be stemmed once more by the search, into another term.
     """
-    counts = Counter(re.findall(r"[^\W_]+", text.lower()))
+    # Split where that tokenizer does: a combining mark belongs to the word it is in.
+    text = text.lower()
+    counts = Counter(text.translate({ord(char): " " for char in set(text)
+                                     if unicodedata.category(char)[0] not in "LNM"}).split())
     words = list(counts)
     conn.execute("CREATE VIRTUAL TABLE temp.fold_words USING "
                  f"fts5(word, tokenize='{FTS_TOKENIZER}')")
