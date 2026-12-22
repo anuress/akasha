@@ -11,7 +11,7 @@ from pathlib import Path
 
 from akasha.config import Config
 from akasha.kinds import canonical_kind
-from akasha.db import new_id, now
+from akasha.db import new_id, now, transaction
 from akasha.markdown import parse_frontmatter, render
 from akasha.security import redact, scrub_injection
 
@@ -159,13 +159,9 @@ def _reindex(conn: sqlite3.Connection, cfg: Config, path: Path) -> None:
     source = row["source"] if row else "native"
     root = _owning_root(cfg, path)
 
-    conn.execute("DELETE FROM chunks WHERE document_id IN "
-                 "(SELECT id FROM documents WHERE path = ?)", (str(path),))
-    conn.execute("UPDATE documents SET mtime = NULL WHERE path = ?", (str(path),))
     index_path(conn, cfg, path, source,
                root=Path(root.path).expanduser() if root else None,
-               root_repo=root.repo if root else None)
-    conn.commit()
+               root_repo=root.repo if root else None, force=True)
 
 def write(
     conn: sqlite3.Connection,
@@ -257,47 +253,51 @@ def update(
         raise ValueError(
             f"cannot set {', '.join(unsettable)}: they are identity or provenance. "
             f"Settable fields: {', '.join(sorted(SETTABLE_FIELDS))}")
-    row = _doc_row(conn, doc_id)
-    _require_native(row)
-    if expected_updated is not None and expected_updated != row["updated_at"]:
-        raise StaleWrite(
-            f"{doc_id} changed since you read it (now {row['updated_at']}); re-read and retry")
+    # The transaction is also the lock between sessions: an append that landed after the
+    # read below would be overwritten.
+    with transaction(conn):
+        row = _doc_row(conn, doc_id)
+        _require_native(row)
+        if expected_updated is not None and expected_updated != row["updated_at"]:
+            raise StaleWrite(
+                f"{doc_id} changed since you read it (now {row['updated_at']}); re-read and retry")
 
-    path = Path(row["path"])
-    _check_no_drift(row, path)
-    meta, current_body = parse_frontmatter(path.read_text())
-    if fields.get("kind") is not None:
-        fields["kind"] = canonical_kind(fields["kind"])
-    for key, value in fields.items():
-        if value is not None:
-            meta[key] = value
-    if match is not None:
-        found = current_body.count(match)
-        if found != 1:
-            raise ValueError(
-                f"{doc_id}: match occurs {found} times, and an edit must name exactly "
-                f"one span. " + ("Nothing was changed. Re-read the document, since it "
-                                 "does not say what you expected."
-                                 if found == 0 else
-                                 "Nothing was changed. Extend the match with "
-                                 "surrounding text until it is unique."))
-        body = current_body.replace(match, replacement, 1)
-    meta["updated"] = date.today().isoformat()
-    path.write_text(render(meta, body if body is not None else current_body))
-    _reindex(conn, cfg, path)
+        path = Path(row["path"])
+        _check_no_drift(row, path)
+        meta, current_body = parse_frontmatter(path.read_text())
+        if fields.get("kind") is not None:
+            fields["kind"] = canonical_kind(fields["kind"])
+        for key, value in fields.items():
+            if value is not None:
+                meta[key] = value
+        if match is not None:
+            found = current_body.count(match)
+            if found != 1:
+                raise ValueError(
+                    f"{doc_id}: match occurs {found} times, and an edit must name exactly "
+                    f"one span. " + ("Nothing was changed. Re-read the document, since it "
+                                     "does not say what you expected."
+                                     if found == 0 else
+                                     "Nothing was changed. Extend the match with "
+                                     "surrounding text until it is unique."))
+            body = current_body.replace(match, replacement, 1)
+        meta["updated"] = date.today().isoformat()
+        path.write_text(render(meta, body if body is not None else current_body))
+        _reindex(conn, cfg, path)
     return doc_id
 
 def append(
     conn: sqlite3.Connection, cfg: Config, doc_id: str, text: str, heading: str | None = None
 ) -> str:
-    row = _doc_row(conn, doc_id)
-    _require_appendable(row, cfg)
-    path = Path(row["path"])
-    # No drift check: append-only open cannot clobber what another writer put there.
-    section = heading or f"## UPDATE {date.today().isoformat()}"
-    with path.open("a") as handle:          # atomic append, order-independent
-        handle.write(f"\n\n{section}\n\n{text}\n")
-    _reindex(conn, cfg, path)
+    with transaction(conn):              # waits for an update, which rewrites the file
+        row = _doc_row(conn, doc_id)
+        _require_appendable(row, cfg)
+        path = Path(row["path"])
+        # No drift check: append-only open cannot clobber what another writer put there.
+        section = heading or f"## UPDATE {date.today().isoformat()}"
+        with path.open("a") as handle:          # atomic append, order-independent
+            handle.write(f"\n\n{section}\n\n{text}\n")
+        _reindex(conn, cfg, path)
     return doc_id
 
 def archive(conn: sqlite3.Connection, cfg: Config, doc_id: str) -> str:

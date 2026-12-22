@@ -1,6 +1,5 @@
 """Concurrent-writer safety: an update must refuse, never clobber, when the file on
-disk changed behind akasha's back. The guard is in the update path only; append stays atomic and
-order-independent by design, so it is not covered here."""
+disk changed behind akasha's back, and must not lose an append made while it runs."""
 import time
 
 import pytest
@@ -66,3 +65,30 @@ def test_own_write_then_update_does_not_trip_the_guard(env):
     # The update's own reindex recorded the fresh mtime; a second update is untouched.
     update(conn, cfg, doc_id, body="## A\nthird\n")
     assert "## A\nthird\n" in path.read_text()
+
+def test_an_append_during_an_update_is_kept(env, tmp_path, monkeypatch):
+    """An update rewrites the whole file from what it read, so an append that lands in
+    between, in another session, has to wait or be read; it was reported as saved."""
+    import threading
+
+    from akasha import knowledge
+
+    conn, cfg = env
+    doc_id = write(conn, cfg, "Opening hours", "Open at nine.", repo="sample-repo")
+    render, sessions = knowledge.render, []
+
+    def append_meanwhile(meta, body):
+        monkeypatch.setattr(knowledge, "render", render)
+        other = threading.Thread(target=lambda: knowledge.append(
+            connect(tmp_path / "s.db"), cfg, doc_id, "Closed on holidays."))
+        other.start()
+        other.join(0.5)                 # time enough to finish, unless it has to wait
+        sessions.append(other)
+        return render(meta, body)
+
+    monkeypatch.setattr(knowledge, "render", append_meanwhile)
+    update(conn, cfg, doc_id, match="nine", replacement="ten")
+    sessions[0].join(10)
+
+    text = _path(conn, doc_id).read_text()
+    assert "Open at ten." in text and "Closed on holidays." in text
