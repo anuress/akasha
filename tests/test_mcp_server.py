@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from akasha import mcp_server
+from akasha import mcp_server, session
 from akasha.config import IndexRoot, load_config
 from akasha.db import connect
 from akasha.events import recent
@@ -44,11 +44,19 @@ def _listed():
 
 
 @pytest.fixture(autouse=True)
-def _fresh_search_memory(monkeypatch):
-    """Search memory is module state that outlives a test; a leaked entry would add
-    `sections` to an unrelated outline read."""
-    monkeypatch.setattr(mcp_server, "_remembering", False)
-    monkeypatch.setattr(mcp_server, "_recent", {})
+def _no_session_left_over():
+    """`serve` leaves its session set for the life of the process; one that outlived its
+    test would add `sections` to an unrelated outline read."""
+    token = session.current.set(None)
+    yield
+    session.current.reset(token)
+
+
+def _start_session() -> session.Session:
+    """What `serve` does for its one client."""
+    agent = session.Session(Path.cwd())
+    session.current.set(agent)
+    return agent
 
 
 # --- the surface -----------------------------------------------------------------------
@@ -1463,7 +1471,7 @@ def test_a_hits_section_holds_the_text_the_hit_quoted(env):
 def test_a_search_in_this_session_adds_the_matched_section_to_an_outline_read(env):
     conn, _ = env
     doc = call_tool("knowledge_write", {"title": "Big", "body": _big_body(), "repo": "r"})
-    mcp_server.remember_searches("stdio")
+    _start_session()
     call_tool("knowledge_search", {"q": "beta", "all_repos": True})
 
     got = call_tool("knowledge_get", {"id": doc["id"]})
@@ -1479,7 +1487,7 @@ def test_a_search_in_this_session_adds_the_matched_section_to_an_outline_read(en
 
 def test_a_match_on_the_opening_adds_no_sections_because_text_carries_it(env):
     doc = call_tool("knowledge_write", {"title": "Big", "body": _big_body(), "repo": "r"})
-    mcp_server.remember_searches("stdio")
+    _start_session()
     call_tool("knowledge_search", {"q": "intro", "all_repos": True})
 
     got = call_tool("knowledge_get", {"id": doc["id"]})
@@ -1499,7 +1507,7 @@ def test_search_memory_is_off_until_enabled(env):
 def test_a_remembered_match_survives_an_append(env):
     """Section numbers, not chunk ids: an append reindexes and the ids change."""
     doc = call_tool("knowledge_write", {"title": "Big", "body": _big_body(), "repo": "r"})
-    mcp_server.remember_searches("stdio")
+    _start_session()
     call_tool("knowledge_search", {"q": "beta", "all_repos": True})
     call_tool("knowledge_append", {"id": doc["id"], "text": "delta",
                                     "heading": "## Third"})
@@ -1553,7 +1561,7 @@ def test_search_memory_records_no_section_for_a_hit_whose_chunk_vanished(env, mo
     the search must not raise, and the document it belongs to must carry no section."""
     conn, _ = env
     big, other = _two_documents_one_search_hits(env)
-    mcp_server.remember_searches("stdio")
+    agent = _start_session()
     _vanish_a_documents_chunks_during_the_search(monkeypatch, conn, other["id"])
 
     result = call_tool("knowledge_search", {"q": "beta", "all_repos": True})
@@ -1561,8 +1569,8 @@ def test_search_memory_records_no_section_for_a_hit_whose_chunk_vanished(env, mo
     # call_tool answers a KeyError with {"error": ...}, so a crash on the way out would
     # otherwise be read as a clean result by the assertions below.
     assert isinstance(result, list)
-    assert mcp_server._recent[big["id"]][1] == [2]
-    assert mcp_server._recent.get(other["id"], (0.0, []))[1] == []
+    assert agent.recent[big["id"]][1] == [2]
+    assert agent.recent.get(other["id"], (0.0, []))[1] == []
 
 
 def test_remember_skips_a_hit_its_section_index_lost(env):
@@ -1572,7 +1580,7 @@ def test_remember_skips_a_hit_its_section_index_lost(env):
     left with no number rather than its previous search's."""
     conn, _ = env
     big, other = _two_documents_one_search_hits(env)
-    mcp_server.remember_searches("stdio")
+    agent = _start_session()
     hits = mcp_server.do_search(conn, "beta", all_repos=True)
     sections = mcp_server._section_index(conn, hits)
     lost = next(h.id for h in hits if h.document_id == other["id"])
@@ -1580,13 +1588,8 @@ def test_remember_skips_a_hit_its_section_index_lost(env):
 
     mcp_server._remember(hits, sections)
 
-    assert mcp_server._recent[big["id"]][1] == [2]
-    assert mcp_server._recent[other["id"]][1] == []
-
-
-def test_search_memory_refuses_a_transport_that_outlives_the_session():
-    with pytest.raises(ValueError, match="stdio transport"):
-        mcp_server.remember_searches("streamable-http")
+    assert agent.recent[big["id"]][1] == [2]
+    assert agent.recent[other["id"]][1] == []
 
 
 def test_a_section_read_records_its_mode_and_chars(env):
@@ -1638,7 +1641,7 @@ def test_search_memory_expires_and_the_next_search_sweeps_the_old_entry(env, mon
     big = call_tool("knowledge_write", {"title": "Big A", "body": _big_body(), "repo": "r"})
     other = call_tool("knowledge_write", {"title": "Gamma", "body": "## Gamma\ngamma token",
                                          "repo": "r"})
-    mcp_server.remember_searches("stdio")
+    agent = _start_session()
     call_tool("knowledge_search", {"q": "beta", "all_repos": True})
 
     fresh = call_tool("knowledge_get", {"id": big["id"]})
@@ -1649,8 +1652,8 @@ def test_search_memory_expires_and_the_next_search_sweeps_the_old_entry(env, mon
 
     assert [s["section"] for s in fresh["sections"]] == [2]
     assert "sections" not in stale
-    assert big["id"] not in mcp_server._recent
-    assert other["id"] in mcp_server._recent
+    assert big["id"] not in agent.recent
+    assert other["id"] in agent.recent
 
 
 def test_a_dataset_cell_hit_carries_no_section(env, tmp_path):

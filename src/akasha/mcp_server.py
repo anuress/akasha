@@ -20,7 +20,7 @@ from akasha import feed as feed_core
 from akasha import fsck
 from akasha import knowledge as kb
 from akasha import links as lk
-from akasha import vectors
+from akasha import session, vectors
 from akasha.config import Config, load_config
 from akasha.config_edit import ConfigWriteError
 from akasha.db import SchemaMismatch, connect
@@ -40,7 +40,7 @@ def _ctx():
 
 
 def _resolved_repo(cfg: Config, args: dict) -> str | None:
-    return resolve_repo(cfg, Path.cwd(), args.get("repo"))[0]
+    return resolve_repo(cfg, session.cwd(), args.get("repo"))[0]
 
 
 # The caller is an agent with a context window, so how much a tool returns is part of its
@@ -61,12 +61,6 @@ MATCHED_CHARS = 6000
 # A search older than this probably belonged to an earlier question.
 RECENT_SECONDS = 1800
 
-# Search memory is per session: each client process spawns its own server, so this dies
-# with the session and is never shared between agents.
-_remembering = False
-_recent: dict[str, tuple[float, list[int]]] = {}
-
-
 MAX_FINDINGS = 50
 FSCK_LIMIT = 10
 TIMELINE_LIMIT = 15
@@ -84,14 +78,6 @@ MAX_FEED_RESPONSE_CHARS = 60_000
 # A refusal out of a dataset tool can quote export text (an unknown column names every
 # header), so these tools' error messages cross the same boundary as their output.
 DATASET_TOOLS = frozenset({"knowledge_feed", "knowledge_feed_get", "knowledge_feed_query"})
-
-
-def remember_searches(transport: str) -> None:
-    """Remember which sections a search hit, for the reads that follow in this session."""
-    if transport != "stdio":
-        raise ValueError("search memory is per session and needs the stdio transport")
-    global _remembering
-    _remembering = True
 
 
 def _section_index(conn, hits) -> dict[str, int]:
@@ -121,9 +107,13 @@ def _section_index(conn, hits) -> dict[str, int]:
 
 def _remember(hits, sections: dict[str, int]) -> None:
     """Record per document the sections this search hit, in rank order, without
-    duplicates. Section numbers rather than chunk ids: a reindex gives new ids.
+    duplicates, for the reads that follow in this session. Section numbers rather than
+    chunk ids: a reindex gives new ids.
     """
-    now = time.monotonic()
+    agent = session.current.get()
+    if agent is None:
+        return
+    found: dict[str, list[int]] = {}
     for doc_id in {h.document_id for h in hits if h.unit is None}:
         numbers: list[int] = []
         for h in hits:
@@ -133,10 +123,13 @@ def _remember(hits, sections: dict[str, int]) -> None:
                 number = sections.get(h.id)
                 if number is not None and number not in numbers:
                     numbers.append(number)
-        _recent[doc_id] = (now, numbers)
-    for doc_id, (seen, _numbers) in list(_recent.items()):
-        if now - seen > RECENT_SECONDS:
-            del _recent[doc_id]
+        found[doc_id] = numbers
+    with agent.lock:
+        now = time.monotonic()
+        agent.recent.update((doc_id, (now, numbers)) for doc_id, numbers in found.items())
+        for doc_id, (seen, _numbers) in list(agent.recent.items()):
+            if now - seen > RECENT_SECONDS:
+                del agent.recent[doc_id]
 
 
 def _cap(text: str, limit: int, offset: int = 0) -> tuple[str, int]:
@@ -199,8 +192,7 @@ def _knowledge_search(args: dict):
             hit["writable"] = False
         out.append(hit)
 
-    if _remembering:
-        _remember(hits, sections)
+    _remember(hits, sections)
 
     # The query is user text, so it passes through the same redaction as other output.
     query_text, _ = redact(args["q"])
@@ -213,8 +205,9 @@ def _knowledge_search(args: dict):
 
 def _matched_sections(doc_id: str, secs: list) -> list[dict]:
     """The sections this session's last search of the document hit, in rank order."""
-    entry = _recent.get(doc_id)
-    if not _remembering or entry is None or time.monotonic() - entry[0] > RECENT_SECONDS:
+    agent = session.current.get()
+    entry = agent.recent.get(doc_id) if agent is not None else None
+    if entry is None or time.monotonic() - entry[0] > RECENT_SECONDS:
         return []
     by_number = {s.number: s for s in secs}
     matched: list[dict] = []
@@ -606,7 +599,7 @@ def _knowledge_feed(args: dict):
     name = args["name"]
     settings = _feed_settings(name, args.get("settings"))
     conn, cfg = _ctx()
-    path = Path(args["path"]).expanduser().resolve()
+    path = (session.cwd() / Path(args["path"]).expanduser()).resolve()
     if not path.is_file():
         # A FileNotFoundError is an OSError, which call_tool reports as infrastructure
         # trouble; a mistyped path is the caller's to fix.
@@ -1124,8 +1117,8 @@ def _warm_embedder() -> threading.Thread | None:
 
 def serve() -> None:
     """Run the stdio MCP server."""
-    transport = "stdio"
-    remember_searches(transport)
+    # One client per process here, so the whole process is its session.
+    session.current.set(session.Session(Path.cwd()))
     server = build_server()
     _warm_embedder()
-    server.run(transport)
+    server.run("stdio")

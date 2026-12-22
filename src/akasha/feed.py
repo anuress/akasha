@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO
 
-from akasha import feed_store, gitctx, kinds, knowledge, markdown, splitters, vectors
+from akasha import feed_store, gitctx, kinds, knowledge, markdown, session, splitters, vectors
 from akasha.config import Config
 from akasha.events import emit
 from akasha.feed_store import Change, Diff
@@ -420,7 +420,7 @@ def _resolve_repo(cfg: Config, repo: str | None) -> str:
         raise ValueError("invalid repo '*': a dataset belongs to one repo")
     if repo:
         return _repo_name(cfg, repo)
-    derived, _source = gitctx.resolve_repo(cfg, Path.cwd(), None)
+    derived, _source = gitctx.resolve_repo(cfg, session.cwd(), None)
     return _repo_name(cfg, derived) if derived else "_global"
 
 
