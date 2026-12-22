@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from akasha.config import Config
-from akasha.db import new_id, now
+from akasha.db import new_id, now, transaction
 from akasha.events import emit
 from akasha.features import resolve_feature
 from akasha.kinds import canonical_kind
@@ -147,58 +147,64 @@ def index_path(
                 if candidate not in siblings:
                     feature_slug = candidate
 
-    feature_id = resolve_feature(conn, feature_slug, repo=repo) if feature_slug else None
-    supersedes = json.dumps(meta.get("supersedes") or [])
-    if existing:
-        doc_id = existing["id"]
-    elif meta.get("id"):
-        doc_id = meta["id"]
-    else:
-        # From where the file lives, so a rebuilt database reproduces the ids that links
-        # name.
-        doc_id = derived_id(source, path, root)
-    if not existing:
-        clash = conn.execute("SELECT path FROM documents WHERE id = ?", (doc_id,)).fetchone()
-        if clash:
-            raise IdCollision(f"document id {doc_id} for {path} collides with {clash['path']}")
-    title = meta.get("title") or first_heading(body) or path.stem.replace("-", " ")
-    # Same vocabulary as write(), but indexing is bulk: one bad file must not stop a run,
-    # so an unknown kind becomes reference and is counted.
-    try:
-        kind, kind_fallback = canonical_kind(
-            meta.get("kind") or _guess_kind(path)), 0
-    except ValueError:
-        kind, kind_fallback = "reference", 1
-    status = meta.get("status") or "active"
+    # The row's mtime is what calls the file unchanged next time, so it must not land
+    # without the chunks.
+    with transaction(conn):
+        feature_id = resolve_feature(conn, feature_slug, repo=repo) if feature_slug else None
+        # Read again under the lock: another process may have indexed the file since.
+        existing = conn.execute("SELECT id FROM documents WHERE path = ?",
+                                (str(path),)).fetchone()
+        supersedes = json.dumps(meta.get("supersedes") or [])
+        if existing:
+            doc_id = existing["id"]
+        elif meta.get("id"):
+            doc_id = meta["id"]
+        else:
+            # From where the file lives, so a rebuilt database reproduces the ids that links
+            # name.
+            doc_id = derived_id(source, path, root)
+        if not existing:
+            clash = conn.execute("SELECT path FROM documents WHERE id = ?", (doc_id,)).fetchone()
+            if clash:
+                raise IdCollision(f"document id {doc_id} for {path} collides with {clash['path']}")
+        title = meta.get("title") or first_heading(body) or path.stem.replace("-", " ")
+        # Same vocabulary as write(), but indexing is bulk: one bad file must not stop a run,
+        # so an unknown kind becomes reference and is counted.
+        try:
+            kind, kind_fallback = canonical_kind(
+                meta.get("kind") or _guess_kind(path)), 0
+        except ValueError:
+            kind, kind_fallback = "reference", 1
+        status = meta.get("status") or "active"
 
-    if existing:
-        # deleted_at is cleared unconditionally: reaching here means the file is on disk,
-        # which is the only fact the tombstone ever asserted.
-        conn.execute(
-            "UPDATE documents SET title=?, repo=?, feature_id=?, kind=?, status=?, supersedes=?,"
-            " mtime=?, size=?, indexed_at=?, updated_at=?, deleted_at=NULL"
-            " WHERE id=?",
-            (title, repo, feature_id, kind, status, supersedes, mtime, size,
-             now(), now(), doc_id),
-        )
-        conn.execute("DELETE FROM chunks WHERE document_id = ?", (doc_id,))
-    else:
-        conn.execute(
-            "INSERT INTO documents (id, source, path, title, repo, feature_id, kind, status,"
-            " supersedes, mtime, size, indexed_at, created_at, updated_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (doc_id, source, str(path), title, repo, feature_id, kind, status,
-             supersedes, mtime, size, now(), now(), now()),
-        )
+        if existing:
+            # deleted_at is cleared unconditionally: reaching here means the file is on disk,
+            # which is the only fact the tombstone ever asserted.
+            conn.execute(
+                "UPDATE documents SET title=?, repo=?, feature_id=?, kind=?, status=?, supersedes=?,"
+                " mtime=?, size=?, indexed_at=?, updated_at=?, deleted_at=NULL"
+                " WHERE id=?",
+                (title, repo, feature_id, kind, status, supersedes, mtime, size,
+                 now(), now(), doc_id),
+            )
+            conn.execute("DELETE FROM chunks WHERE document_id = ?", (doc_id,))
+        else:
+            conn.execute(
+                "INSERT INTO documents (id, source, path, title, repo, feature_id, kind, status,"
+                " supersedes, mtime, size, indexed_at, created_at, updated_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (doc_id, source, str(path), title, repo, feature_id, kind, status,
+                 supersedes, mtime, size, now(), now(), now()),
+            )
 
-    for c in chunk_body(body):
-        # Fresh ids on every index: vector diffing relies on a changed document getting
-        # new chunk ids, so its old vectors are dropped and the new text re-embedded.
-        conn.execute(
-            "INSERT INTO chunks (id, document_id, title, heading, body, ord) VALUES (?,?,?,?,?,?)",
-            (new_id("c"), doc_id, title, c.heading, c.body, c.ord),
-        )
-    sync_links(conn, doc_id, body)
+        for c in chunk_body(body):
+            # Fresh ids on every index: vector diffing relies on a changed document getting
+            # new chunk ids, so its old vectors are dropped and the new text re-embedded.
+            conn.execute(
+                "INSERT INTO chunks (id, document_id, title, heading, body, ord) VALUES (?,?,?,?,?,?)",
+                (new_id("c"), doc_id, title, c.heading, c.body, c.ord),
+            )
+        sync_links(conn, doc_id, body)
     if inj:
         emit(conn, "security.injection", document=doc_id, path=str(path), rules=inj)
     return doc_id, hits, kind_fallback

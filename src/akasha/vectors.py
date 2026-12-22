@@ -18,6 +18,7 @@ import threading
 import warnings
 
 from akasha.config import Config
+from akasha.db import transaction
 
 MODEL = "minishlab/potion-base-8M"
 DIM = 256
@@ -271,19 +272,19 @@ def index_chunks(conn: sqlite3.Connection, cfg: Config, encode=None, dim: int = 
                 conn.commit()
             return 0
 
-    if rebuild:
-        conn.execute(f"DROP TABLE IF EXISTS {TABLE}")
-    ensure_table(conn, dim)
-    conn.executemany(f"DELETE FROM {TABLE} WHERE chunk_id = ?",
-                     [(i,) for i in stored - live])
-    if todo:
-        conn.executemany(
-            f"INSERT INTO {TABLE}(chunk_id, repo, embedding) VALUES (?,?,?)",
-            [(r["id"], r["repo"] or "", v.tobytes()) for r, v in zip(todo, vectors)])
-    conn.execute(
-        "INSERT INTO meta (key, value) VALUES (?, ?)"
-        " ON CONFLICT(key) DO UPDATE SET value=excluded.value", (SIGNATURE_KEY, signature))
-    conn.commit()
+    with transaction(conn):
+        if rebuild:
+            conn.execute(f"DROP TABLE IF EXISTS {TABLE}")
+        ensure_table(conn, dim)
+        conn.executemany(f"DELETE FROM {TABLE} WHERE chunk_id = ?",
+                         [(i,) for i in stored - live])
+        if todo:
+            conn.executemany(
+                f"INSERT INTO {TABLE}(chunk_id, repo, embedding) VALUES (?,?,?)",
+                [(r["id"], r["repo"] or "", v.tobytes()) for r, v in zip(todo, vectors)])
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET value=excluded.value", (SIGNATURE_KEY, signature))
     return len(rows)
 
 

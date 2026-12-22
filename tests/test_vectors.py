@@ -526,3 +526,22 @@ def test_an_unknown_feature_matches_nothing_on_either_side(env, monkeypatch):
     vectors.index_chunks(conn, cfg, dim=8)
 
     assert search(conn, "cache", all_repos=True, cfg=cfg, feature="never-seen") == []
+
+
+def test_a_failed_store_keeps_the_vectors_already_there(env):
+    """A rebuild drops the table before it fills the new one. Cut off in between, search
+    would have no vectors until the next index."""
+    import sqlite3
+
+    from akasha import vectors
+
+    conn, cfg = env
+    vectors.index_chunks(conn, cfg, encode=_stub_embedder(), dim=8)
+    before = vectors._stored_ids(conn)
+    cfg.embeddings_provider = "another"
+
+    with pytest.raises((sqlite3.Error, ValueError)):
+        vectors.index_chunks(conn, cfg, dim=8,
+                             encode=lambda texts: np.ones((len(texts), 3), dtype=np.float32))
+
+    assert before and vectors._stored_ids(conn) == before

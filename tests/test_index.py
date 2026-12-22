@@ -1,3 +1,5 @@
+import sqlite3
+
 import pytest
 
 from akasha.config import IndexRoot, load_config
@@ -673,3 +675,30 @@ def test_top_level_file_matches_a_double_star_include(env):
     index_all(conn, cfg)
     names = sorted(p.rsplit("/", 1)[-1] for p in _ids(conn))
     assert names == ["a.md", "b.md"]
+
+
+def test_an_index_cut_off_midway_leaves_the_document_as_it_was(env, monkeypatch):
+    """The new mtime says a file is up to date. Stored without the new chunks, it would hide
+    the document from search and from every later index."""
+    from akasha import index
+
+    conn, cfg, root = env
+    doc = root / "sample-repo" / "notes.md"
+    doc.parent.mkdir(parents=True, exist_ok=True)
+    doc.write_text("## A\noriginaltoken\n")
+    index_all(conn, cfg)
+    doc.write_text("## A\nreplacementtoken here\n")
+
+    def locked(_body):
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(index, "chunk_body", locked)
+        with pytest.raises(sqlite3.OperationalError):
+            index_all(conn, cfg)
+    bodies = [r["body"] for r in conn.execute("SELECT body FROM chunks")]
+    assert any("originaltoken" in b for b in bodies), "the old text left the index"
+
+    index_all(conn, cfg)
+    bodies = [r["body"] for r in conn.execute("SELECT body FROM chunks")]
+    assert any("replacementtoken" in b for b in bodies), "the file was taken for unchanged"

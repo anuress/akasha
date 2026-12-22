@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -86,6 +87,23 @@ def now() -> str:
 
 def new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:12]}"
+
+
+@contextmanager
+def transaction(conn: sqlite3.Connection):
+    """Everything inside lands or nothing does, and no other process writes meanwhile.
+    Connections autocommit, so without this each statement stands alone. Inside another
+    transaction it joins that one."""
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
 
 
 def connect(db_path: Path, busy_timeout_ms: int = 5000) -> sqlite3.Connection:
