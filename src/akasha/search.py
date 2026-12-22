@@ -13,19 +13,14 @@ from akasha.features import resolve_feature
 from akasha.links import neighbour_counts
 from akasha.markdown import HEADING
 
-# The statuses something writes: `active` is the default, `stale` comes from the stale
-# readout, `archived` from archive() — which is also what a supersession does to the
-# document it replaces.
+# The status search answers from; `archived`, which archive() writes and a supersession
+# gives the document it replaces, only when asked for.
 #
 # An allowlist rather than a blocklist, because a blocklist fails in the wrong direction:
 # an unrecognised status (a typo in a document's frontmatter) would pass the filter and
-# score at STATUS_FACTOR's 1.0 default, ranking above every correctly-marked document.
-SEARCHABLE_STATUSES = ("active", "stale")
-
-# stale sits between active and archived: still found, because nobody has said it is
-# wrong, but ranked under anything still in use, since disuse is the only evidence it has
-# stopped mattering.
-STATUS_FACTOR = {"active": 1.0, "stale": 0.6, "archived": 0.3}
+# rank at full weight beside every correctly-marked document.
+SEARCHABLE_STATUSES = ("active",)
+ARCHIVED_FACTOR = 0.3
 
 
 @dataclass
@@ -134,7 +129,7 @@ def _run(
     hits: list[Hit] = []
     for r in rows:
         base = -r["raw"]
-        score = base * STATUS_FACTOR.get(r["status"], 1.0)
+        score = base * (ARCHIVED_FACTOR if r["status"] == "archived" else 1.0)
         hits.append(Hit(
             id=r["id"], document_id=r["document_id"], score=score,
             repo=r["repo"], feature=r["feature_slug"], path=r["path"],

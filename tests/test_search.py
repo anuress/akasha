@@ -233,8 +233,8 @@ def test_link_candidates_fetches_limit_plus_one_so_self_cannot_starve_the_result
 
 
 def test_a_document_at_a_status_nothing_writes_stays_out_of_search(env):
-    """The filter is an allowlist of the statuses something writes — active, stale,
-    and archived when asked — so a row at any other status is unreachable. Such a
+    """The filter is an allowlist of the statuses something writes — active, and
+    archived when asked — so a row at any other status is unreachable. Such a
     row comes from a markdown file whose frontmatter carries a hand-typed status."""
     conn, _ = env
     conn.execute("UPDATE documents SET status='superseded' WHERE path LIKE '%web%'")
