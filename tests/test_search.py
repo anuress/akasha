@@ -174,47 +174,10 @@ def test_a_failed_telemetry_bump_never_fails_the_search(env, monkeypatch):
     assert "telemetry clock is broken" in row["payload"]
 
 
-def test_link_candidates_finds_the_fold_target_written_in_different_vocabulary(env):
-    """A whole-body query cannot find a near-duplicate written in different words once a
-    long, broadly-worded document sits in the base. A short, focused query (title + first
-    paragraph, `strategy="lede"`) still surfaces the real fold target past a
-    length-rewarding distractor."""
-    conn, cfg = env
-    target_id = add_doc(
-        conn, cfg, "handling transient failures with backoff",
-        "## Backoff schedule\n"
-        "When a call to a downstream dependency fails with a transient error, "
-        "wait longer before each subsequent attempt instead of hammering it "
-        "immediately again.\n\n"
-        "## Jitter\n"
-        "Add randomness to each wait so many callers do not retry at once.\n",
-        repo="sample-repo", feature="f")
-    # A long, broadly-worded distractor: no topical overlap, but wide generic
-    # vocabulary -- the shape that made OR-mode BM25 reward length over topic.
-    add_doc(
-        conn, cfg, "a long design proposal touching many unrelated systems",
-        "## Overview\n" + "system process request change desk shelf work service. " * 60,
-        repo="sample-repo", feature="f")
-
-    hits = link_candidates(
-        conn, None,
-        "why a flaky dependency needs a delay, not an instant repeat",
-        "## The trouble with retrying immediately\n"
-        "A dependency that occasionally times out gets worse, not better, when "
-        "every caller notices the failure and fires the same request again "
-        "right away -- the repeats themselves become the load spike.\n\n"
-        "## Spacing attempts apart\n"
-        "Each subsequent try should wait longer than the last.\n",
-        limit=5, strategy="lede")
-
-    assert target_id in [h.document_id for h in hits]
-
-
-def test_link_candidates_default_finds_a_fold_target_whose_signal_is_past_the_lede(env):
-    """The default query is the whole body (headings stripped), because the caller is a
+def test_link_candidates_finds_a_fold_target_whose_signal_is_past_the_first_paragraph(env):
+    """The query draws on the whole body (headings stripped), because the caller is a
     ranked list an agent reads and real near-duplicates share vocabulary throughout. A
-    fold target whose shared vocabulary lives past the first paragraph is invisible to a
-    lede query.
+    fold target whose shared vocabulary lives past the first paragraph must still be found.
 
     The fixture speaks in rare terms only, deliberately: chunks_fts has no stopword
     removal, so a function word in the query matches every document that has one and its
@@ -229,9 +192,8 @@ def test_link_candidates_default_finds_a_fold_target_whose_signal_is_past_the_le
         "replicas inside rebalancing window, verify shard placement.\n",
         repo="sample-repo", feature="f")
 
-    # Enough distractors that a top-5 is a real cut. They own the query's lede
-    # vocabulary -- the terms a lede query would search with -- and none of them
-    # touches the deep signal the two real documents share.
+    # Enough distractors that a top-5 is a real cut. They own the vocabulary
+    # of the query's title and first paragraph, and none of them touches the deep signal the two real documents share.
     for i in range(6):
         add_doc(
             conn, cfg, f"calibration handbook chapter {i}",
@@ -239,88 +201,17 @@ def test_link_candidates_default_finds_a_fold_target_whose_signal_is_past_the_le
             "Quorum ledger calibration cycles recalibrate ledger quorum.\n",
             repo="sample-repo", feature="f")
 
-    query_title = "quorum ledger calibration worry"
     query_body = (
         "## The routine\n"
         "Routine quorum ledger calibration drift, recalibration lag, audit blindness.\n\n"
         "## What finally helped\n"
         "Quiescent shard rebalancing runbook: drain quiescent shard, rebalancing "
         "replicas inside rebalancing window, verify shard placement.\n")
-    hits = link_candidates(conn, None, query_title, query_body, limit=5)
+    hits = link_candidates(conn, None, query_body, limit=5)
 
     assert target_id in [h.document_id for h in hits], (
         "the fold target shares its vocabulary only past the first paragraph and was "
-        "not offered -- the default query is back to a lede shape")
-
-    # The fixture must genuinely discriminate the two shapes, or the assertion above
-    # proves nothing about the default.
-    lede_hits = link_candidates(conn, None, query_title, query_body, limit=5,
-                                strategy="lede")
-    assert target_id not in [h.document_id for h in lede_hits], (
-        "the lede query found a target whose shared signal is past its first "
-        "paragraph -- the fixture no longer reaches the line under test")
-
-
-def test_whole_body_query_reproduces_the_recorded_failure(env):
-    """Guard for the design trade-off: a raw whole-body query, the default shape, fails
-    the case `strategy="lede"` solves. The default accepts that cost on adversarial
-    corpora in exchange for recall; this test notices if the cost disappears or the
-    fixture regresses to the easy case. Asserts only that the true neighbour is not
-    ranked first, the effect that reproduces reliably."""
-    conn, cfg = env
-    target_id = add_doc(
-        conn, cfg, "handling transient failures with backoff",
-        "## Backoff schedule\n"
-        "When a call to a downstream dependency fails with a transient error, "
-        "wait longer before each subsequent attempt instead of hammering it "
-        "immediately again.\n\n"
-        "## Jitter\n"
-        "Add randomness to each wait so many callers do not retry at once.\n",
-        repo="sample-repo", feature="f")
-    # Broad, cross-topic vocabulary rather than one repeated phrase: breadth is what
-    # makes BM25-OR reward length over topic, while a repeated phrase saturates.
-    filler_paragraphs = [
-        "One system calls a downstream dependency that occasionally fails with a "
-        "transient error, and callers were retrying immediately and repeatedly; "
-        "the fix agreed on was to wait longer before each subsequent attempt, add "
-        "jitter so many callers do not retry in the same instant, and give up "
-        "after a fixed number of attempts.",
-        "A second system had a read cache that was not cleared when its "
-        "underlying record changed and kept serving the old value well past the "
-        "write that made it wrong; the fix was for the write path to invalidate "
-        "the cache entry for that key.",
-        "A third system still exported its nightly report as one monolithic job "
-        "months after the data outgrew it; the recommendation was the usual "
-        "incremental approach -- small batches first, compare totals before "
-        "widening, full cutover, then remove the monolithic job.",
-        "A fourth system's database connection pool was sized for last year's "
-        "traffic: too small, so requests queue waiting for a free connection; "
-        "too large, and the pressure just lands on the database's own ceiling.",
-        "A fifth system's log file was rotating on a schedule far looser than "
-        "its actual growth rate, slowly filling the disk it ran on; moving the "
-        "current file aside on size or age fixed it.",
-    ]
-    for i, para in enumerate(filler_paragraphs):
-        add_doc(
-            conn, cfg, f"a quarterly shelving inventory, item {i}",
-            f"## Overview\n{para}\n",
-            repo="sample-repo", feature="f")
-
-    whole_body_query = (
-        "why a flaky dependency needs a delay, not an instant repeat\n"
-        "The trouble with retrying immediately\n"
-        "A dependency that occasionally times out gets worse, not better, when "
-        "every caller notices the failure and fires the same request again "
-        "right away -- the repeats themselves become the load spike.\n"
-        "Spacing attempts apart\n"
-        "Each subsequent try should wait longer than the last.\n")
-    hits = search(conn, whole_body_query, all_repos=True, limit=5, cfg=None)
-
-    assert hits, "the query should still match something"
-    assert hits[0].document_id != target_id, (
-        "whole-body query ranked the fold target first -- either the fixture "
-        "regressed to the easy case, or BM25-OR stopped rewarding length in this "
-        "corpus; either way this test needs a look before trusting recall numbers")
+        "not offered")
 
 
 def test_link_candidates_fetches_limit_plus_one_so_self_cannot_starve_the_result(env):
@@ -334,7 +225,7 @@ def test_link_candidates_fetches_limit_plus_one_so_self_cannot_starve_the_result
         add_doc(conn, cfg, f"Session note {i}",
               f"## B\nsession token shared here also {i}\n", repo="sample-repo", feature="f")
 
-    hits = link_candidates(conn, None, "Session guide", "session token shared here",
+    hits = link_candidates(conn, None, "session token shared here",
                             limit=5, exclude_id=self_id)
 
     assert len(hits) == 5
@@ -400,8 +291,8 @@ def test_promoting_a_replacement_leaves_every_other_hit_where_it_was(env):
 
 
 def test_a_document_at_a_status_nothing_writes_stays_out_of_search(env):
-    """The filter is an allowlist of the statuses something writes — active, unsorted,
-    stale, and archived when asked — so a row at any other status is unreachable. Such a
+    """The filter is an allowlist of the statuses something writes — active, stale,
+    and archived when asked — so a row at any other status is unreachable. Such a
     row comes from a markdown file whose frontmatter carries a hand-typed status."""
     conn, _ = env
     conn.execute("UPDATE documents SET status='superseded' WHERE path LIKE '%web%'")
@@ -503,7 +394,7 @@ def test_a_long_body_is_searched_with_few_terms(env, monkeypatch):
     monkeypatch.setattr(module, "_run", lambda conn, expr, **k: sent.append(expr)
                         or real(conn, expr, **k))
 
-    link_candidates(env[0], None, "New", _common(5000), limit=5)
+    link_candidates(env[0], None, _common(5000), limit=5)
 
     assert [expr.count('"') // 2 for expr in sent] == [module.FOLD_TERMS]
 
@@ -515,7 +406,7 @@ def test_the_terms_kept_are_the_ones_few_documents_use(env):
         add_doc(*env, f"Other {i}", _common(200))
     target = add_doc(*env, "Target", "the incunabula shelf needs dry air")
 
-    hits = link_candidates(env[0], None, "New", _common(2000) + " incunabula", limit=1)
+    hits = link_candidates(env[0], None, _common(2000) + " incunabula", limit=1)
 
     assert [h.document_id for h in hits] == [target]
 
@@ -524,7 +415,7 @@ def test_a_word_is_matched_in_any_of_its_forms(env):
     """Terms are chosen from the index, which holds stems, and the text holds words."""
     target = add_doc(*env, "Target", "catalogued manuscripts")
 
-    hits = link_candidates(env[0], None, "New", "Cataloguing: manuscript.", limit=5)
+    hits = link_candidates(env[0], None, "Cataloguing: manuscript.", limit=5)
 
     assert [h.document_id for h in hits] == [target]
 
@@ -533,7 +424,7 @@ def test_a_word_whose_stem_has_a_stem_of_its_own_is_found(env):
     """The index holds `agre` for `agreed`, and searching for `agre` looks up `agr`."""
     target = add_doc(*env, "Target", "agreed")
 
-    hits = link_candidates(env[0], None, "New", "agreed", limit=5)
+    hits = link_candidates(env[0], None, "agreed", limit=5)
 
     assert [h.document_id for h in hits] == [target]
 
@@ -544,7 +435,7 @@ def test_a_word_with_combining_marks_stays_whole(env, word):
     """The index keeps a mark with its letter, so a word cut there matches nothing."""
     target = add_doc(*env, "Target", word)
 
-    hits = link_candidates(env[0], None, "New", word, limit=5)
+    hits = link_candidates(env[0], None, word, limit=5)
 
     assert [h.document_id for h in hits] == [target]
 
@@ -556,7 +447,7 @@ def test_chunks_that_vanish_during_the_check_do_not_fail_it(env):
     conn.execute("DROP TRIGGER chunks_ad")
     conn.execute("DELETE FROM chunks")
 
-    assert link_candidates(conn, None, "New", "cache restart", limit=5) == []
+    assert link_candidates(conn, None, "cache restart", limit=5) == []
 
 
 def test_a_rescanned_documents_own_words_do_not_crowd_out_the_shared_ones(env):
@@ -565,7 +456,7 @@ def test_a_rescanned_documents_own_words_do_not_crowd_out_the_shared_ones(env):
     rescanned = add_doc(*env, "Self", own + " incunabula")
     target = add_doc(*env, "Target", "the incunabula shelf needs dry air")
 
-    hits = link_candidates(env[0], None, "Self", own + " incunabula", limit=5,
+    hits = link_candidates(env[0], None, own + " incunabula", limit=5,
                            exclude_id=rescanned)
 
     assert [h.document_id for h in hits] == [target]
@@ -575,4 +466,4 @@ def test_a_rescanned_documents_own_words_do_not_crowd_out_the_shared_ones(env):
 def test_a_body_that_shares_no_word_with_the_base_has_no_candidates(env, body):
     add_doc(*env, "Shelf", "incunabula shelf")
 
-    assert link_candidates(env[0], None, "New", body, limit=5) == []
+    assert link_candidates(env[0], None, body, limit=5) == []

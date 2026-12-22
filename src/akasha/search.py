@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 import sqlite3
 import unicodedata
 from collections import Counter
@@ -21,12 +20,12 @@ from akasha.markdown import HEADING
 # An allowlist rather than a blocklist, because a blocklist fails in the wrong direction:
 # an unrecognised status (a typo in a document's frontmatter) would pass the filter and
 # score at STATUS_FACTOR's 1.0 default, ranking above every correctly-marked document.
-SEARCHABLE_STATUSES = ("active", "unsorted", "stale")
+SEARCHABLE_STATUSES = ("active", "stale")
 
-# stale sits between unsorted and archived: still found, because nobody has said it is
+# stale sits between active and archived: still found, because nobody has said it is
 # wrong, but ranked under anything still in use, since disuse is the only evidence it has
 # stopped mattering.
-STATUS_FACTOR = {"active": 1.0, "unsorted": 0.9, "stale": 0.6, "archived": 0.3}
+STATUS_FACTOR = {"active": 1.0, "stale": 0.6, "archived": 0.3}
 
 
 @dataclass
@@ -335,35 +334,21 @@ def _strip_headings(text: str) -> str:
     return "\n".join(line for line in text.splitlines() if not HEADING.match(line))
 
 
-def _first_paragraph(body: str) -> str:
-    """The first block of prose in a document body, heading lines stripped."""
-    stripped = _strip_headings(body).strip()
-    if not stripped:
-        return ""
-    return re.split(r"\n\s*\n", stripped, maxsplit=1)[0].strip()
-
-
 def link_candidates(
     conn: sqlite3.Connection,
     cfg,
-    title: str,
     body: str,
     limit: int = 5,
     exclude_id: str | None = None,
-    strategy: str = "body",
 ) -> list[Hit]:
-    """Fold candidates for a document identified by title + body alone. It need not be
+    """Fold candidates for a document identified by its body alone. It need not be
     indexed yet, and normally should not be.
 
-    Two query shapes. `strategy="body"` (the default) searches with the most telling terms
-    of the body, headings stripped, and with the embedding of all of it;
-    `strategy="lede"` searches with the title plus the first paragraph.
-
-    The body's terms are matched as OR, which rewards vocabulary breadth: length can
-    beat topic. The lede query counters that. The body default favours recall, because
-    near-duplicates share vocabulary heavily and an agent reads a ranked list rather
-    than only rank 1. A missed fold is a depth problem, not a query-shape one: raise
-    `limit`.
+    Searches with the most telling terms of the body, headings stripped, and with the
+    embedding of all of it. The terms are matched as OR, which rewards vocabulary breadth:
+    length can beat topic. That favours recall, because near-duplicates share vocabulary
+    heavily and an agent reads a ranked list rather than only rank 1. A missed fold is a
+    depth problem, not a query-shape one: raise `limit`.
 
     Call this before the caller's document is written and indexed, when possible; no
     exclusion is needed then. `exclude_id` covers re-scanning a document that is already
@@ -374,15 +359,9 @@ def link_candidates(
 
     No blanket `except Exception: return []`: a failure here surfaces like any other.
     """
-    terms = None
-    if strategy == "body":
-        query = _strip_headings(body)
-        # A term in a single chunk is the excluded document's own and finds nothing else.
-        terms = _telling_terms(conn, query, shared_by=1 if exclude_id is None else 2)
-    elif strategy == "lede":
-        query = f"{title}\n\n{_first_paragraph(body)}"
-    else:
-        raise ValueError(f"unknown strategy {strategy!r}; expected 'body' or 'lede'")
+    query = _strip_headings(body)
+    # A term in a single chunk is the excluded document's own and finds nothing else.
+    terms = _telling_terms(conn, query, shared_by=1 if exclude_id is None else 2)
     hits = search(conn, query, all_repos=True, limit=limit + 1, cfg=cfg,
                   exclude_document_id=exclude_id, terms=terms)
     if exclude_id is not None:

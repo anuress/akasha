@@ -279,14 +279,14 @@ def _knowledge_get(args: dict):
     return result
 
 
-def _fold_candidates(conn, cfg, title: str, body: str) -> dict:
+def _fold_candidates(conn, cfg, body: str) -> dict:
     """Documents the new one may belong in. Looked up before the write: once the document
     exists, a query drawn from its own text matches itself and starves the real neighbours.
 
     A failure here must neither lose the document nor claim the base held no near
     duplicate, so the reason is returned for the response to carry."""
     try:
-        hits = link_candidates(conn, cfg, title, body, limit=FOLD_LIMIT)
+        hits = link_candidates(conn, cfg, body, limit=FOLD_LIMIT)
     except Exception as exc:
         return {"fold_candidates_unavailable": f"{type(exc).__name__}: {exc}"}
     ranked: list[str] = []
@@ -329,7 +329,7 @@ def _knowledge_write(args: dict):
     for old_id in args.get("supersedes") or []:
         _refuse_convention_edit(conn, old_id)
     repo = _resolved_repo(cfg, args)
-    fold = _fold_candidates(conn, cfg, args["title"], args["body"])
+    fold = _fold_candidates(conn, cfg, args["body"])
     doc_id = kb.write(conn, cfg, args["title"], args["body"], repo=repo,
                       feature=args.get("feature"), kind=kind,
                       supersedes=args.get("supersedes"))

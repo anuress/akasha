@@ -66,35 +66,6 @@ def _expand(value: str) -> Path:
     return Path(value).expanduser()
 
 
-def default_config_toml() -> str:
-    return '''[paths]
-db        = "~/.akasha/akasha.db"
-knowledge = "~/.akasha/knowledge"
-
-# One block per directory of markdown to index.
-# [[index]]
-# path    = "~/notes"
-# source  = "notes"
-# include = ["**/*.md"]
-# exclude = ["**/cache/**"]
-
-[embeddings]
-provider = "none"   # none | fastembed | model2vec | api
-
-[security]
-scan_secrets = true
-
-[housekeeping]
-# Minutes `akasha housekeeping` waits before it repeats the retention pass.
-# 0 runs the pass on every invocation.
-interval_min = 60
-
-[knowledge]
-# Days of disuse before `akasha knowledge stale` reports a document. Unset means never.
-# stale_after_days = 90
-'''
-
-
 def expand_roots(roots: list[IndexRoot]) -> list[IndexRoot]:
     """Expand `*` in configured paths. Without this a glob silently matches nothing."""
     expanded: list[IndexRoot] = []

@@ -1,7 +1,6 @@
-import tomllib
 from pathlib import Path
 
-from akasha.config import default_config_toml, expand_roots, IndexRoot, load_config
+from akasha.config import expand_roots, IndexRoot, load_config
 
 
 def test_load_config_uses_defaults_when_file_missing(tmp_path):
@@ -38,19 +37,6 @@ def test_load_config_reads_values_and_expands_home(tmp_path):
     assert len(cfg.index_roots) == 1
     assert cfg.index_roots[0].source == "notes"
     assert cfg.index_roots[0].exclude == ["**/cache/**"]
-
-
-def test_default_config_toml_is_parseable_and_matches_the_defaults(tmp_path):
-    """The generated file is what `init` writes, so it must load to the same values the
-    loader falls back to when the file is absent."""
-    p = tmp_path / "config.toml"
-    p.write_text(default_config_toml())
-    tomllib.loads(p.read_text())
-    written, absent = load_config(p), load_config(tmp_path / "absent.toml")
-    assert written.embeddings_provider == absent.embeddings_provider
-    assert written.scan_secrets == absent.scan_secrets
-    assert written.housekeeping_interval_min == absent.housekeeping_interval_min
-    assert written.knowledge_stale_after_days is None
 
 
 def test_retention_and_staleness_defaults(tmp_path):
