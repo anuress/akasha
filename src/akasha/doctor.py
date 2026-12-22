@@ -19,10 +19,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from akasha import feed, feed_store, proxy, vectors
+from akasha import proxy, vectors
 from akasha.config import Config
 from akasha.db import SCHEMA_VERSION
-from akasha.fsck import cached_error_count, dataset_documents
+from akasha.fsck import cached_error_count
 from akasha.hooks import conventions_over_budget
 from akasha.install import (INSTALLED_HOOK_COMMAND, VENDORS, ConfigError, detect_vendors,
                             hook_vendors, mcp_problem, mcp_registered,
@@ -244,70 +244,6 @@ def _serve_fallback(conn: sqlite3.Connection) -> list[Finding]:
                     f"reason: {json.loads(rows[0]['payload'])['reason']}")]
 
 
-def _dataset_attach(conn: sqlite3.Connection, cfg: Config,
-                    datasets: list[tuple[str, Path, dict, list[str]]]) -> list[Finding]:
-    """The last attach failure of each dataset whose units are still not its own.
-
-    A successful attach stores the state the document asks for, so an event is history once
-    `stored_state` matches `unit_state`; until then doctor is the only place that says why
-    search answers with older cells. A failure whose document is gone is history too.
-    """
-    latest: dict[str, str] = {}
-    for row in conn.execute(
-        "SELECT payload FROM events WHERE kind = 'feed.attach_failed'"
-        " ORDER BY ts DESC, rowid DESC"
-    ):
-        try:
-            payload = json.loads(row["payload"])
-        except (json.JSONDecodeError, TypeError):
-            continue
-        name = payload.get("dataset")
-        if name and name not in latest:
-            latest[name] = str(payload.get("error") or "")
-    findings: list[Finding] = []
-    for _doc_id, _path, meta, _missing in datasets:
-        name = str(meta["dataset"])
-        if name not in latest:
-            continue
-        state = feed.unit_state(str(meta.get("sha256") or ""),
-                                str(meta.get("settings_sha256") or ""), cfg)
-        if feed_store.stored_state(conn, name) != state:
-            findings.append(Finding("dataset_attach", "warning",
-                                    f"dataset '{name}': {latest[name]}"))
-    return findings
-
-
-def _xlsx(datasets: list[tuple[str, Path, dict, list[str]]]) -> list[Finding]:
-    """Name the extra only while a dataset needs it; otherwise its absence is not news.
-
-    Takes every dataset document that names a copy, damaged metadata included: re-splitting
-    it needs `file` alone, so a report that skipped it would go quiet exactly when it
-    matters. A note kept under `datasets/` is never re-split, so it does not count.
-    """
-    if not any(str(meta.get("file") or "").lower().endswith(".xlsx")
-               for _doc_id, _path, meta, _missing in datasets):
-        return []
-    try:
-        import openpyxl  # noqa: F401
-    except ImportError:
-        return [Finding("xlsx", "error",
-                        "an xlsx dataset cannot be split again, extra not installed; "
-                        "uv tool install 'akasha-mcp[xlsx]'")]
-    return []
-
-
-def _datasets(cfg: Config, conn: sqlite3.Connection) -> list[Finding]:
-    """The dataset checks over one read, each isolated: one crashing keeps the other's."""
-    def checks() -> list[Finding]:
-        docs = dataset_documents(conn, cfg)
-        datasets = [d for d in docs if "dataset" in d[2]]   # a note is never re-split
-        return _isolated("xlsx", lambda: _xlsx(datasets)) + _isolated(
-            "dataset_attach",
-            lambda: _dataset_attach(conn, cfg, [d for d in docs if not d[3]]))
-
-    return _isolated("datasets", checks)
-
-
 def _isolated(kind: str, run) -> list[Finding]:
     """Run one check. A check that cannot run is a finding, not the end of the report: an
     aborted report would hide every check after it."""
@@ -327,7 +263,6 @@ def check(cfg: Config, conn: sqlite3.Connection, home: Path | None = None,
         ("config", lambda: _config(config_path)),
         ("index_root", lambda: _sources(cfg, conn)),
         ("knowledge", lambda: _knowledge(conn)),
-        ("datasets", lambda: _datasets(cfg, conn)),
         ("custom_kinds", lambda: _custom_kinds(cfg)),
         ("conventions", lambda: _conventions(conn)),
         ("vectors", lambda: [_vectors(cfg, conn)]),

@@ -65,7 +65,7 @@ def test_serve_answers_through_the_shared_daemon(serve, home):
     process = serve("-m", "akasha", "serve")
     client = Client(process.stdout, process.stdin)
 
-    assert len(client.call("tools/list", {})["result"]["tools"]) == 14
+    assert len(client.call("tools/list", {})["result"]["tools"]) == 11
     assert len(_daemons(home)) == 1
 
 
@@ -83,7 +83,7 @@ def test_a_session_without_a_daemon_is_served_alone_and_says_why(serve, home, pa
     process = serve("-c", PATCHED.format(patch=patch))
     client = Client(process.stdout, process.stdin)
 
-    assert len(client.call("tools/list", {})["result"]["tools"]) == 14
+    assert len(client.call("tools/list", {})["result"]["tools"]) == 11
     [recorded] = _fallbacks(home)
     assert reason in recorded
     assert reason in _stderr_after_exit(process)

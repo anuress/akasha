@@ -7,14 +7,12 @@ pure query with no inference in it.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
-from akasha import feed, feed_store
 from akasha.config import Config
 from akasha.links import FENCE_BLOCK
 from akasha.markdown import parse_frontmatter
@@ -170,158 +168,8 @@ def _near_duplicates(conn: sqlite3.Connection, cfg: Config) -> list[Finding]:
     return findings
 
 
-DATASET_META_KEYS = ("dataset", "file", "sha256", "settings_sha256")
-
-
-def _missing_meta(meta: dict) -> list[str]:
-    """The metadata a check cannot act on: absent keys, unusable values, bad settings.
-
-    settings is validated by feed._settings_from, the reader attach uses, so a document is
-    only called usable when re-splitting its copy from that frontmatter would succeed.
-    """
-    missing = [key for key in DATASET_META_KEYS
-               if not isinstance(meta.get(key), str) or not meta[key]]
-    try:
-        feed._settings_from(meta, str(meta.get("dataset") or "?"))
-    except ValueError:
-        missing.append("settings")
-    return missing
-
-
-def _dataset_doc_path(stored: str, knowledge: Path) -> Path | None:
-    """`stored` when it has the shape of `<knowledge_dir>/<repo>/datasets/<name>.md`.
-
-    Shape only, so a row that cannot be a dataset document costs no stat. A row written on
-    another platform holds that platform's separator, which `Path` here does not split: the
-    row is read as it stands first, and as a `/` path when it holds a backslash and no
-    slash. A real backslash in a POSIX name comes with slashes, so it is read as it stands.
-    """
-    readings = [Path(stored)]
-    if "\\" in stored and "/" not in stored:
-        readings.append(Path(stored.replace("\\", "/")))
-    for path in readings:
-        if (path.suffix.lower() == ".md" and path.parent.name == "datasets"
-                and path.parent.parent.parent.resolve() == knowledge):
-            return path
-    return None
-
-
-def dataset_documents(conn: sqlite3.Connection,
-                      cfg: Config) -> list[tuple[str, Path, dict, list[str]]]:
-    """The native documents of a repo's `datasets` folder: id, path, frontmatter, and what
-    a check cannot act on.
-
-    The path decides what a dataset document is, not the kind, so a hand-written note saying
-    `kind: dataset` stays a note. A document in the folder with no `dataset` key at all is a
-    note the user keeps there: `_datasets` reports nothing for it, but its copy is still not
-    an orphan. `missing` is empty for a document `feed` wrote and names the unusable metadata
-    otherwise, so a damaged document is reported instead of disappearing from every check.
-
-    The metadata checks skip a document with `missing` set: `_datasets` reports it and stops
-    there, and `doctor`'s attach check only sees usable ones. The xlsx check needs nothing but
-    `file`, so it takes the damaged ones too. A document whose file is gone is not returned:
-    `missing_file` owns absent paths.
-    """
-    knowledge = cfg.knowledge_dir.resolve()
-    docs: list[tuple[str, Path, dict, list[str]]] = []
-    for row in conn.execute(
-        "SELECT id, path FROM documents WHERE deleted_at IS NULL"
-        " AND status != 'archived' AND source = 'native'"
-    ):
-        path = _dataset_doc_path(row["path"], knowledge)
-        if path is None or not path.is_file():
-            continue
-        meta, _body = parse_frontmatter(path.read_text(errors="replace"))
-        docs.append((row["id"], path, meta, _missing_meta(meta)))
-    return docs
-
-
-def _leftovers(cfg: Config, named: set[Path],
-               unreadable: set[tuple[str, str]]) -> list[Finding]:
-    """Files no dataset names, and what an interrupted feed left in the files dir.
-
-    One level under `files/<repo>/`. `.trash` holds what a replaced copy became and `.locks`
-    the feed locks, so both are deliberate. A staging or backup file is reported as a
-    leftover rather than an orphan: it needs deleting, not identifying. A copy whose name
-    matches a document without usable metadata — damaged frontmatter or a note — is not an
-    orphan either: the copy is what a re-feed reads.
-    """
-    files_dir = cfg.knowledge_dir.parent / "files"
-    if not files_dir.is_dir():
-        return []
-    findings: list[Finding] = []
-    for repo_dir in sorted(path for path in files_dir.iterdir() if path.is_dir()):
-        if repo_dir.name in feed.RESERVED_REPOS:
-            continue
-        for entry in sorted(path for path in repo_dir.iterdir() if path.is_file()):
-            if ".staging." in entry.name or entry.name.endswith(".bak"):
-                findings.append(Finding(
-                    "dataset_leftover_temp", "warning", None,
-                    f"{entry} is left from an interrupted feed; safe to delete once no "
-                    "feed is running"))
-            elif entry.resolve() in named:
-                continue             # a readable document claims this copy
-            elif (repo_dir.name, entry.stem) in unreadable:
-                continue             # a damaged document's copy; `_datasets` reports it
-            else:
-                findings.append(Finding(
-                    "dataset_copy_orphan", "warning", None,
-                    f"{entry} is named by no readable dataset document"))
-    return findings
-
-
-def _datasets(conn: sqlite3.Connection, cfg: Config) -> list[Finding]:
-    """Dataset documents whose copy, or whose units, no longer match the promise.
-
-    The frontmatter is the promise: `sha256` and `settings_sha256` are what a rebuild reads
-    the cells from, so a copy that is gone or edited leaves cells nothing explains. A document
-    with no `dataset` key is a note kept there and gets no finding.
-    """
-    findings: list[Finding] = []
-    named: set[Path] = set()
-    unreadable: set[tuple[str, str]] = set()
-    for doc_id, doc_path, meta, missing in dataset_documents(conn, cfg):
-        if meta.get("file"):
-            # A damaged document still names its copy, and that copy is what a re-feed is read
-            # from: calling it an orphan would advise deleting the one file to keep.
-            named.add(Path(str(meta["file"])).resolve())
-        if "dataset" not in meta:
-            # A note the user keeps beside the datasets: no finding, but its copy must not
-            # be called an orphan either, since a re-feed of that name reads it.
-            unreadable.add((doc_path.parent.parent.name, doc_path.stem))
-            continue
-        if missing:
-            unreadable.add((doc_path.parent.parent.name, doc_path.stem))
-            findings.append(Finding(
-                "dataset_metadata_invalid", "error", doc_id,
-                f"dataset metadata {', '.join(missing)} missing or unusable; "
-                "feed the original file again with `akasha feed add`"))
-            continue
-        name = str(meta["dataset"])
-        copy = Path(str(meta["file"]))
-        recorded = str(meta["sha256"])
-        if not copy.is_file():    # `named` already holds it, so it is not an orphan
-            findings.append(Finding(
-                "dataset_copy_missing", "error", doc_id,
-                "copy missing; feed the original file again with `akasha feed add`"))
-            continue
-        actual = hashlib.sha256(copy.read_bytes()).hexdigest()
-        if actual != recorded:
-            findings.append(Finding(
-                "dataset_copy_mismatch", "error", doc_id,
-                f"copy is {actual[:12]}, the document says {recorded[:12]}; "
-                "feed the original file again"))
-        expected = feed.unit_state(recorded, str(meta["settings_sha256"]), cfg)
-        if feed_store.stored_state(conn, name) != expected:
-            findings.append(Finding(
-                "dataset_units_stale", "warning", doc_id,
-                f"the units of '{name}' are not the ones this copy gives; "
-                "run `akasha index --force`"))
-    return findings + _leftovers(cfg, named, unreadable)
-
-
 def check(conn: sqlite3.Connection, cfg: Config) -> list[Finding]:
-    findings: list[Finding] = _datasets(conn, cfg)
+    findings: list[Finding] = []
 
     for row in duplicate_groups(conn):
         scope = f"{row['repo'] or '-'}"

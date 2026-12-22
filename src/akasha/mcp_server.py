@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import contextvars
 import dataclasses
-import itertools
 import json
 import sqlite3
 import sys
@@ -16,7 +15,6 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from akasha import feed as feed_core
 from akasha import fsck
 from akasha import knowledge as kb
 from akasha import links as lk
@@ -31,7 +29,6 @@ from akasha.markdown import outline, section_numbers, sections_of, strip_data_ur
 from akasha.markdown import parse_frontmatter as read_frontmatter
 from akasha.search import iso_date, link_candidates, search as do_search
 from akasha.security import redact, scrub_injection
-from akasha.splitters import FeedSettings, Unit
 
 
 def _ctx():
@@ -68,17 +65,6 @@ TIMELINE_LIMIT = 15
 # better than at 10 for a few dozen extra tokens.
 FOLD_LIMIT = 15
 
-# A dataset cell is stored and read whole, but one may be megabytes; this is more than any
-# cell worth quoting and still bounded. The change list is capped for the same reason.
-MAX_CELL_CHARS = 4000
-FEED_QUERY_LIMIT = 20
-MAX_FEED_CHANGES = feed_core.CHANGE_LINE_CAP
-# A query answer is a list of rows, so it needs its own ceiling on top of the per-cell one.
-MAX_FEED_RESPONSE_CHARS = 60_000
-# A refusal out of a dataset tool can quote export text (an unknown column names every
-# header), so these tools' error messages cross the same boundary as their output.
-DATASET_TOOLS = frozenset({"knowledge_feed", "knowledge_feed_get", "knowledge_feed_query"})
-
 
 def _section_index(conn, hits) -> dict[str, int]:
     """Chunk id to section number, in one query for the whole result set.
@@ -86,10 +72,9 @@ def _section_index(conn, hits) -> dict[str, int]:
     A hit carries the section it sits in, so the caller can ask for that section. The
     number comes from the index while `knowledge_get` numbers the file.
     """
-    prose = [h for h in hits if h.unit is None]
-    if not prose:
+    if not hits:
         return {}
-    ids = sorted({h.document_id for h in prose})
+    ids = sorted({h.document_id for h in hits})
     marks = ",".join("?" * len(ids))
     rows = conn.execute(
         f"SELECT id, document_id, heading FROM chunks WHERE document_id IN ({marks}) "
@@ -114,10 +99,10 @@ def _remember(hits, sections: dict[str, int]) -> None:
     if agent is None:
         return
     found: dict[str, list[int]] = {}
-    for doc_id in {h.document_id for h in hits if h.unit is None}:
+    for doc_id in {h.document_id for h in hits}:
         numbers: list[int] = []
         for h in hits:
-            if h.unit is None and h.document_id == doc_id:
+            if h.document_id == doc_id:
                 # A reindex can land between the search and this lookup; a hit it renamed
                 # has no number, and there is none to invent.
                 number = sections.get(h.id)
@@ -182,12 +167,11 @@ def _knowledge_search(args: dict):
             emit(conn, "security.injection", document=h.document_id, path=h.path, rules=fired)
         text, withheld = _cap(text, max_chars)
         hit = dataclasses.replace(h, text=text).as_dict(withheld)
-        if h.unit is None:
-            # Set after as_dict, which drops falsy values: section 0 is real. A reindex
-            # between the search and the index lookup renames the chunks, so a hit can have
-            # no number: it still stands, just without one.
-            if h.id in sections:
-                hit["section"] = sections[h.id]
+        # Set after as_dict, which drops falsy values: section 0 is real. A reindex between
+        # the search and the index lookup renames the chunks, so a hit can have no number:
+        # it still stands, just without one.
+        if h.id in sections:
+            hit["section"] = sections[h.id]
         if kb.readonly_hint(sources.get(h.document_id, "native")) is not None:
             hit["writable"] = False
         out.append(hit)
@@ -440,283 +424,6 @@ def _feature_show(args: dict):
     return feature_show_core(conn, args["slug"])
 
 
-def _feed_settings(name: str, raw) -> FeedSettings | None:
-    """`None` reuses the settings the last feed stored. Anything else is one object keyed
-    by `FeedSettings` fields; an unknown key is refused with the allowed ones named,
-    because a silently ignored setting would feed the wrong columns."""
-    if raw is None:
-        return None
-    if not isinstance(raw, dict):
-        raise ValueError(f"settings must be an object, got {type(raw).__name__}")
-    allowed = list(FeedSettings.__dataclass_fields__)
-    unknown = sorted(set(raw) - set(allowed))
-    if unknown:
-        raise ValueError(f"unknown settings {', '.join(map(repr, unknown))}; "
-                         f"allowed: {', '.join(allowed)}")
-    # Validated through the stored-settings rule, so the two cannot drift apart.
-    return feed_core._settings_from({"settings": raw}, name)
-
-
-def _defuse(cfg, text: str) -> tuple[str, list[str]]:
-    """Redaction, when the policy is on, then the injection scrub — the order knowledge_get
-    uses. A row fed while scanning was off is still raw in the table, so this boundary is
-    the only thing between it and a caller."""
-    if cfg.scan_secrets:
-        text, _hits = redact(text)
-    return scrub_injection(text)
-
-
-def _scrub_out(cfg, text: str | None, fired: set[str]) -> str | None:
-    """One returned string, defused. Rules collect into `fired` so a whole response records
-    one event instead of one per cell."""
-    if not text:
-        return text
-    cleaned, rules = _defuse(cfg, text)
-    fired.update(rules)
-    return cleaned
-
-
-def _flag_injection(conn, cfg, dataset: str, rules) -> None:
-    if not rules:
-        return
-    path = feed_core._dataset_doc(cfg, dataset)
-    row = (conn.execute("SELECT id FROM documents WHERE path = ? AND deleted_at IS NULL",
-                        (str(path),)).fetchone() if path else None)
-    emit(conn, "security.injection", dataset=dataset,
-         document=row["id"] if row else None, path=str(path) if path else None,
-         rules=sorted(rules))
-
-
-def _capped_cell(cfg, value: str | None, fired: set[str]) -> tuple[str | None, int]:
-    """One string, defused before it is cut: a span straddling the boundary would
-    otherwise escape the scrub. A missing value stays missing, not empty."""
-    if value is None:
-        return None, 0
-    return _cap(_scrub_out(cfg, value, fired), MAX_CELL_CHARS)
-
-
-def _capped_key(cfg, key: str | None, fired: set[str]) -> tuple[str | None, int]:
-    """A key the scan policy hides is no longer the identity that pairs a row across
-    imports — the write path drops it for the same reason — so the locator takes over."""
-    if key is None:
-        return None, 0
-    if cfg.scan_secrets and redact(key)[0] != key:
-        return None, 0
-    return _capped_cell(cfg, key, fired)
-
-
-def _unique_field_name(name: str, taken: set[str]) -> str:
-    """A dict cannot hold one name twice. Defusing two headers can land them on one name —
-    the scrub strips an invisible character between them, and two secrets redact to one
-    placeholder — so the later column is numbered, as the splitter numbers duplicates."""
-    base, number = name, 2
-    while name.casefold() in taken:
-        name = f"{base} ({number})"
-        number += 1
-    taken.add(name.casefold())
-    return name
-
-
-def _unit_json(cfg, unit: Unit, fired: set[str]) -> dict:
-    """One row as the caller reads it: every string defused, every long one capped, and
-    what was cut said per name. A header, a label and a key are export text too."""
-    fields: dict[str, str] = {}
-    withheld: dict[str, int] = {}
-    taken: set[str] = set()
-    for field, value in unit.fields.items():
-        name = _unique_field_name(_scrub_out(cfg, field, fired), taken)
-        fields[name], cut = _capped_cell(cfg, value, fired)
-        if cut:
-            withheld[name] = cut
-    key, key_cut = _capped_key(cfg, unit.key, fired)
-    label, label_cut = _capped_cell(cfg, unit.label, fired)
-    out = {"locator": unit.locator, "key": key, "label": label, "fields": fields}
-    if withheld:
-        out["withheld_chars"] = withheld
-    # Outside withheld_chars, where a column named `key` or `label` would take the name.
-    if key_cut:
-        out["withheld_key"] = key_cut
-    if label_cut:
-        out["withheld_label"] = label_cut
-    return out
-
-
-def _stored_settings(cfg: Config, name: str) -> tuple[FeedSettings | None, bool]:
-    """The settings the last feed stored, and whether an unreadable document counted as none.
-    Unreadable still counts as none, because feed() reports an invalid dataset and refusing
-    here would block the repair re-feed that fixes it; the replace is said out loud."""
-    path = feed_core._dataset_doc(cfg, name)
-    if path is None:
-        return None, False
-    try:
-        return feed_core._settings_from(read_frontmatter(path.read_text())[0], name), False
-    except (ValueError, OSError):
-        return None, True
-
-
-def _settings_replaced(old: FeedSettings, new: FeedSettings) -> list[str]:
-    """Which settings a re-feed overwrote. A partial object replaces the rest, key
-    included, and that changes how every row is addressed, so it cannot be silent."""
-    changed = []
-    for field in dataclasses.fields(FeedSettings):
-        before, after = getattr(old, field.name), getattr(new, field.name)
-        if before != after:
-            changed.append(f"{field.name}: {json.dumps(before)} -> {json.dumps(after)}")
-    return changed
-
-
-def _refuse_first_feed_without_key(cfg: Config, name: str, settings: FeedSettings | None):
-    """A key is what pairs a row across imports, so a first feed without one leaves the
-    next import nothing to compare against: the caller hears it before a dataset exists."""
-    if (settings is not None and settings.key is None
-            and feed_core._dataset_doc(cfg, name) is None):
-        raise ValueError(f"first feed of '{name}' needs settings.key")
-
-
-def _change_json(cfg, identity: str, label: str, fields, fired: set[str]) -> dict:
-    """One change-log entry. Identity, label and field names all come from the export, so
-    they are defused like a cell before an agent reads the report."""
-    return {"identity": _scrub_out(cfg, identity, fired),
-            "label": _scrub_out(cfg, label, fired),
-            "fields": [_scrub_out(cfg, field, fired) for field in sorted(fields)]}
-
-
-def _change_rows(diff) -> list[tuple]:
-    """The diff as the report's rows, added then removed then changed, stopping at the cap
-    without building the rest: a large re-feed can change thousands of rows."""
-    rows = itertools.chain(
-        ((_identity(u), u.label, u.fields) for u in diff.added),
-        ((_identity(u), u.label, u.fields) for u in diff.removed),
-        ((c.identity, c.label, c.fields) for c in diff.changed))
-    return list(itertools.islice(rows, MAX_FEED_CHANGES))
-
-
-def _identity(unit: Unit) -> str:
-    return f"key:{unit.key}" if unit.key is not None else unit.locator
-
-
-def _knowledge_feed(args: dict):
-    name = args["name"]
-    settings = _feed_settings(name, args.get("settings"))
-    conn, cfg = _ctx()
-    path = (session.cwd() / Path(args["path"]).expanduser()).resolve()
-    if not path.is_file():
-        # A FileNotFoundError is an OSError, which call_tool reports as infrastructure
-        # trouble; a mistyped path is the caller's to fix.
-        raise ValueError(f"{path} does not exist")
-    # A key must exist before the first feed writes anything, and a re-feed that replaces
-    # the settings has to say so; both read the dataset this name would land on.
-    stored, unreadable = ((None, False) if settings is None
-                          else _stored_settings(cfg, name))
-    _refuse_first_feed_without_key(cfg, name, settings)
-    # feed() owns repo resolution for the CLI and here alike, `*` refusal included.
-    try:
-        result = feed_core.feed(conn, cfg, path, name, settings, args.get("repo"))
-    except FileNotFoundError as exc:
-        # Only the export vanishing is the caller's to retry. Anything else missing (the
-        # copy, a staging file) is infrastructure trouble, and its message carries paths.
-        if exc.filename != str(path):
-            raise
-        message = f"{path.name} vanished before it could be fed; retry the feed"
-        raise ValueError(message) from None
-    if settings is not None:
-        replaced = _settings_replaced(stored, settings) if stored is not None else []
-        if replaced:
-            result.warnings.append(f"settings replaced: {', '.join(replaced)}")
-        elif unreadable:
-            result.warnings.append("stored settings were unreadable and were replaced")
-    if not result.unchanged:
-        _written(conn, "knowledge_feed", result.doc_id, dataset=name)
-    diff = result.diff
-    fired: set[str] = set()
-    changes = ([_change_json(cfg, *row, fired) for row in _change_rows(diff)]
-               if diff is not None else [])
-    counts = (len(diff.added), len(diff.removed), len(diff.changed)) if diff else (0, 0, 0)
-    renamed = [[_scrub_out(cfg, old, fired), _scrub_out(cfg, new, fired)]
-               for old, new in result.renamed]
-    warnings = [_scrub_out(cfg, warning, fired) for warning in result.warnings]
-    _flag_injection(conn, cfg, name, fired)
-    return {
-        "name": result.name, "repo": result.repo, "doc_id": result.doc_id,
-        "copy": str(result.copy), "units": result.units, "unchanged": result.unchanged,
-        "added": counts[0], "removed": counts[1], "changed": counts[2],
-        "changes": changes,
-        "withheld": max(sum(counts) - len(changes), 0),
-        "renamed": renamed, "warnings": warnings,
-        "redacted": result.redacted,
-    }
-
-
-def _knowledge_feed_get(args: dict):
-    conn, cfg = _ctx()
-    name = args["name"]
-    fired: set[str] = set()
-    row = _unit_json(cfg, feed_core.get_unit(conn, name, args["locator"]), fired)
-    _flag_injection(conn, cfg, name, fired)
-    return _shrink_to(row, MAX_FEED_RESPONSE_CHARS)
-
-
-def _shrink_to(item: dict, budget: int) -> dict:
-    """Make one row fit the ceiling: cut its cells in order, then drop whole fields when even
-    empty ones overflow (a header name is a dict key, not a value) and count them. Only a
-    pathological row gets here: one cell per field, each already at the cell cap."""
-    for name in list(item["fields"]):
-        excess = len(_json(item)) - budget
-        if excess <= 0:
-            return item
-        value = item["fields"][name]
-        keep = max(len(value) - excess, 0)
-        item["fields"][name] = value[:keep]
-        if keep < len(value):
-            item.setdefault("withheld_chars", {})
-            item["withheld_chars"][name] = (item["withheld_chars"].get(name, 0)
-                                            + len(value) - keep)
-    # Measured after each drop and its marker: `withheld_fields` is part of the row, so a
-    # row that fits just before it is added does not fit after. Reversed, so the columns cut
-    # first are the ones kept when any can stay.
-    while item["fields"] and len(_json(item)) > budget:
-        name = list(item["fields"])[-1]
-        del item["fields"][name]
-        item.get("withheld_chars", {}).pop(name, None)
-        if not item.get("withheld_chars"):
-            item.pop("withheld_chars", None)
-        item["withheld_fields"] = item.get("withheld_fields", 0) + 1
-    return item
-
-
-def _knowledge_feed_query(args: dict):
-    limit = _at_least(args, "limit", FEED_QUERY_LIMIT)
-    conn, cfg = _ctx()
-    name = args["name"]
-    found = feed_core.query_units(conn, name, where=args.get("where") or (),
-                                 fields=args.get("fields"), limit=limit)
-    units: list[dict] = []
-    fired: set[str] = set()
-    used = 0
-    # Every part of the answer counts against the ceiling, including what is added after the
-    # size checks: the envelope, the comma before a second row, and `withheld_units`.
-    envelope = len(_json({"units": []}))
-    marker = len(',"withheld_units":') + len(str(len(found)))
-    budget = MAX_FEED_RESPONSE_CHARS - envelope - marker
-    for unit in found:
-        item = _unit_json(cfg, unit, fired)
-        size = len(_json(item)) + (1 if units else 0)
-        # A first row is capped rather than dropped: an answer that says nothing is worse
-        # than one that says little.
-        if used + size > budget:
-            if units:
-                break
-            item = _shrink_to(item, budget)
-            size = len(_json(item))
-        units.append(item)
-        used += size
-    _flag_injection(conn, cfg, name, fired)
-    out: dict = {"units": units}
-    if len(units) < len(found):
-        out["withheld_units"] = len(found) - len(units)
-    return out
-
-
 def doctor_report(findings: list, limit: int = MAX_FINDINGS) -> dict:
     """Degraded and noteworthy findings, errors first so the cap cannot bury them. Healthy
     counts are the report, not the signal."""
@@ -750,9 +457,6 @@ TOOLS = {
     "knowledge_related": _knowledge_related,
     "feature_show": _feature_show,
     "doctor": _doctor,
-    "knowledge_feed": _knowledge_feed,
-    "knowledge_feed_get": _knowledge_feed_get,
-    "knowledge_feed_query": _knowledge_feed_query,
 }
 
 # Written for the agent that reads them in every session: short, and about what to pass.
@@ -791,13 +495,6 @@ DESCRIPTIONS = {
         "defaults to the current checkout; '*' means every repo."),
     "knowledge_related": (
         "Documents linked to this one: citations and backlinks. depth above 1 walks further."),
-    "knowledge_feed": (
-        "feed a .csv/.xlsx export as a searchable dataset; reports changes; first feed "
-        "needs settings.key"),
-    "knowledge_feed_get": (
-        "one dataset row by locator row:N or key:V, as search hits suggest"),
-    "knowledge_feed_query": (
-        "filter dataset rows: where F=v (exact) or F~v (contains)"),
     "feature_show": "How many documents carry a feature.",
     "doctor": (
         "What is degraded about this installation. exit_code 0 means healthy; findings are "
@@ -839,23 +536,6 @@ def _record_tool_failure(tool: str, phase: str, error: object, **extra) -> None:
         pass
 
 
-def _defused_refusal(tool: str, args: dict, message: str) -> str:
-    """A dataset refusal quotes export text: an unknown column error names every header, and
-    the caller had only seen them defused. Redact and scrub it like a cell, so filtering by a
-    scrubbed header cannot hand the original instruction or secret back."""
-    try:
-        conn, cfg = _ctx()
-        message, fired = _defuse(cfg, message)
-        if fired and isinstance(args.get("name"), str):
-            _flag_injection(conn, cfg, args["name"], fired)
-    except Exception as exc:                                   # noqa: BLE001
-        # A refusal must not become a traceback, and the fallback still fails closed: redact
-        # needs no config, so a secret-shaped header cannot ride out on a broken boundary.
-        _record_tool_failure(tool, "handler", exc)
-        return scrub_injection(redact(message)[0])[0]
-    return message
-
-
 def _is_infrastructure(exc: Exception) -> bool:
     """Disk, database or schema trouble: not something the caller can fix, and its message
     carries paths. An OSError without an errno is a refusal of ours, not the OS's."""
@@ -874,8 +554,6 @@ def call_tool(name: str, args: dict):
             return {"error": f"{name} failed ({type(exc).__name__}); run akasha doctor"}
         if isinstance(exc, EXPECTED_ERRORS):
             message = str(exc.args[0]) if isinstance(exc, KeyError) and exc.args else str(exc)
-            if name in DATASET_TOOLS:
-                message = _defused_refusal(name, args, message)
             _record_tool_failure(name, "result", message)
             return {"error": message}
         _record_tool_failure(name, "handler", exc)
@@ -1062,23 +740,6 @@ def build_server():
     @server.tool(description=DESCRIPTIONS["doctor"])
     def doctor(limit: int = MAX_FINDINGS) -> str:
         return _json(call_tool("doctor", {"limit": limit}))
-
-    @server.tool(description=DESCRIPTIONS["knowledge_feed"])
-    def knowledge_feed(path: str, name: str, settings: dict | None = None,
-                       repo: str | None = None) -> str:
-        return _json(call_tool("knowledge_feed", {
-            "path": path, "name": name, "settings": settings, "repo": repo}))
-
-    @server.tool(description=DESCRIPTIONS["knowledge_feed_get"])
-    def knowledge_feed_get(name: str, locator: str) -> str:
-        return _json(call_tool("knowledge_feed_get", {"name": name, "locator": locator}))
-
-    @server.tool(description=DESCRIPTIONS["knowledge_feed_query"])
-    def knowledge_feed_query(name: str, where: list[str] | None = None,
-                             fields: list[str] | None = None,
-                             limit: int = FEED_QUERY_LIMIT) -> str:
-        return _json(call_tool("knowledge_feed_query", {
-            "name": name, "where": where, "fields": fields, "limit": limit}))
 
     # Reaches into the framework's private tool registry; losing it only makes schemas
     # larger, so it degrades instead of stopping the server.

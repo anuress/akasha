@@ -25,7 +25,7 @@ SCAN_CONFIG_KEY = "index.scan_config"
 # Bump when the chunker, the kind hints or strip_data_uris change: stored chunks then no
 # longer match what indexing the same file now produces, and unchanged files must be
 # processed again.
-INDEX_FORMAT = 1
+INDEX_FORMAT = 2
 
 # Path hints map to canonical kinds, not to a second vocabulary: "findings" indexes as
 # "finding", because a hint that re-creates a kind the write path bans reopens the split.
@@ -42,11 +42,7 @@ class IdCollision(ValueError):
 
 
 def derived_id(source: str, path: Path, root: Path | None = None) -> str:
-    """The id a document without a frontmatter `id` gets from where it lives.
-
-    Shared with the dataset lifecycle, which has to recognize a tombstone by the id its
-    live path would have had: the path itself is gone once the row is in the trash.
-    """
+    """The id a document without a frontmatter `id` gets from where it lives."""
     # The root is part of the key because several roots share a source and can hold files
     # of the same name. Moving a file or its root changes the id.
     if root is not None:
@@ -68,7 +64,6 @@ class IndexStats:
     links_resolved: int = 0
     vectors: int = 0
     collisions: list[tuple[str, str]] = field(default_factory=list)
-    dataset_errors: list[tuple[str, str]] = field(default_factory=list)
 
 
 def _guess_kind(path: Path) -> str:
@@ -96,15 +91,14 @@ def _matches(path: Path, root: Path, patterns: list[str]) -> bool:
 
 def index_path(
     conn: sqlite3.Connection, cfg: Config, path: Path, source: str, root: Path | None = None,
-    root_repo: str | None = None, force: bool = False, commit_events: bool = True,
+    root_repo: str | None = None, force: bool = False,
 ) -> tuple[str, list[str], int] | None:
     """Index one markdown file. Returns (document id, redaction hits, kind fallback
     count), or None when refused or unchanged.
 
     The unchanged check comes first and needs only a stat, so a no-op run never reads,
     redacts or scans a file. `force` skips it, for when the scan rules changed and an
-    unchanged file must still be processed again. `commit_events=False` keeps this
-    function inside the caller's transaction, the injection event included.
+    unchanged file must still be processed again.
     """
     if is_denied(path, cfg) or path.suffix.lower() != ".md":
         return None
@@ -207,16 +201,9 @@ def index_path(
             "INSERT INTO chunks (id, document_id, title, heading, body, ord) VALUES (?,?,?,?,?,?)",
             (new_id("c"), doc_id, title, c.heading, c.body, c.ord),
         )
-    if kind == "dataset" and meta.get("dataset"):
-        # Lazy: the feed write path reaches back into the indexer, so a module-level import
-        # would make the import graph two-way.
-        from akasha.feed import attach
-
-        attach(conn, cfg, doc_id, meta)
     sync_links(conn, doc_id, body)
     if inj:
-        emit(conn, "security.injection", document=doc_id, path=str(path), rules=inj,
-             commit=commit_events)
+        emit(conn, "security.injection", document=doc_id, path=str(path), rules=inj)
     return doc_id, hits, kind_fallback
 
 
@@ -265,11 +252,7 @@ def _scan_config_marker(cfg: Config) -> str:
 def index_all(conn: sqlite3.Connection, cfg: Config, force: bool = False) -> IndexStats:
     """Walk every configured root plus the owned knowledge dir. `force` reprocesses
     files whose stat is unchanged."""
-    from akasha import feed
-
     stats = IndexStats()
-    # Errors of the last run only: a dataset fixed since then must not keep reporting.
-    feed.ATTACH_ERRORS.clear()
     marker = _scan_config_marker(cfg)
     stored = conn.execute("SELECT value FROM meta WHERE key=?", (SCAN_CONFIG_KEY,)).fetchone()
     force = force or stored is None or stored["value"] != marker
@@ -320,7 +303,6 @@ def index_all(conn: sqlite3.Connection, cfg: Config, force: bool = False) -> Ind
         # Inside the loop: a root that does not exist was skipped above, so an unmounted
         # disk or a renamed directory is never read as "every document was deleted".
         stats.pruned += _prune(conn, root, seen)
-    stats.dataset_errors = list(feed.ATTACH_ERRORS)
     # Recorded only once the walk finished, so an interrupted forced pass is forced again.
     conn.execute(
         "INSERT INTO meta (key, value) VALUES (?, ?)"

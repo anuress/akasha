@@ -27,11 +27,9 @@ REPLAY_ID = "akasha-replay"
 # can log its event twice, which is harmless.
 READ_TOOLS = frozenset({
     "knowledge_search", "knowledge_get", "knowledge_fsck", "knowledge_timeline",
-    "knowledge_related", "feature_show", "doctor", "knowledge_feed_get",
-    "knowledge_feed_query"})
+    "knowledge_related", "feature_show", "doctor"})
 WRITE_TOOLS = frozenset({
-    "knowledge_write", "knowledge_update", "knowledge_append", "knowledge_archive",
-    "knowledge_feed"})
+    "knowledge_write", "knowledge_update", "knowledge_append", "knowledge_archive"})
 
 UNCERTAIN = ("akasha restarted during this call; it may or may not have been applied. "
              "Search before retrying.")

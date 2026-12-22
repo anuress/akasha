@@ -8,9 +8,10 @@ import time
 from pathlib import Path
 
 import pytest
+from akasha.db import connect
 from serving import Client, held, home, until  # noqa: F401 - home is a fixture
 
-TOOL_COUNT = 14
+TOOL_COUNT = 11
 RUN = "import asyncio, sys; from akasha import daemon; " \
       "asyncio.run(daemon.run(sys.argv[1], idle_seconds=float(sys.argv[2])))"
 IN_PROCESS = "from akasha.mcp_server import serve; serve()"
@@ -124,12 +125,11 @@ def test_a_write_outlives_its_client_and_keeps_the_daemon_upuntil_it_lands(daemo
     the idle exit that hang-up starts counting towards."""
     server = daemon(idle_seconds=0.3)
     other = server.client()
-    (home / "prices.csv").write_text("item,note\nbolt,Brass fastener\n")
-    blocked = held(home / ".akasha" / "files" / ".locks" / "prices.lock")
+    blocked = connect(home / ".akasha" / "akasha.db")
+    blocked.execute("BEGIN IMMEDIATE")
     leaver = server.client()
-    leaver.start("tools/call", {"name": "knowledge_feed", "arguments": {
-        "path": "prices.csv", "name": "prices", "settings": {"key": "item"},
-        "repo": "sample-repo"}})
+    leaver.start("tools/call", {"name": "knowledge_write", "arguments": {
+        "title": "Prices", "body": "text", "repo": "sample-repo"}})
     time.sleep(0.3)                     # until the call is waiting on the lock
     leaver.hang_up()
 
@@ -139,8 +139,8 @@ def test_a_write_outlives_its_client_and_keeps_the_daemon_upuntil_it_lands(daemo
     assert server.alive(), "exited as idle with a write still running"
 
     blocked.close()
-    dataset = home / ".akasha" / "knowledge" / "sample-repo" / "datasets" / "prices.md"
-    assert until(dataset.exists)
+    folder = home / ".akasha" / "knowledge" / "sample-repo"
+    assert until(lambda: list(folder.glob("*-prices.md")))
     assert until(lambda: not server.alive()), "nothing was left to wait for"
 
 

@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from akasha import cleanup, feed as feed_core, fsck, install, markdown, vectors
+from akasha import cleanup, fsck, install, markdown, vectors
 from akasha import knowledge as kb
 from akasha import links as lk
 from akasha.config import load_config
@@ -19,7 +19,6 @@ from akasha.features import add_alias, list_features, resolve_feature, show as f
 from akasha.gitctx import git_context, resolve_repo
 from akasha.index import forget, index_all
 from akasha.search import iso_date, search as do_search
-from akasha.splitters import FeedSettings, clean_headers
 
 # Failures a person can act on are printed as one line, never a traceback.
 EXPECTED_ERRORS = (ValueError, KeyError, PermissionError, kb.StaleWrite, kb.ReadOnlySource,
@@ -124,8 +123,6 @@ def cmd_index(args) -> int:
         print(f"kind fallback {stats.kind_fallback}: unknown kind, stored as reference")
     for _path, message in stats.collisions:
         print(f"not indexed: {message}")
-    for name, message in stats.dataset_errors:
-        print(f"dataset error: {name}: {message}")
     if stats.vectors:
         print(f"vectors {stats.vectors:,}")
     if stats.redacted:
@@ -534,215 +531,6 @@ def cmd_housekeeping(args) -> int:
     return 0
 
 
-def _header_row(text: str) -> int:
-    """A 1-based row number: 0 or less would silently feed a row holding no headers."""
-    value = int(text)
-    if value < 1:
-        raise argparse.ArgumentTypeError(f"header_row must be 1 or more, got {value}")
-    return value
-
-
-def _selected_settings(args) -> FeedSettings | None:
-    """The settings the setting flags describe, or None to reuse what the last feed stored."""
-    given = (args.key, args.sheet, args.header_row, args.require, args.exclude, args.label)
-    if all(value is None for value in given):
-        return None
-    # Any flag replaces the whole stored object: the flags not given take their defaults.
-    return FeedSettings(key=args.key, sheet=args.sheet, header_row=args.header_row or 1,
-                        require=args.require or [], exclude=args.exclude or [],
-                        label=args.label)
-
-
-def _scrub(cfg, text: str) -> str:
-    """The scan policy, applied to output: rows fed while scanning was off sit raw in the
-    table, so feed's lines have to be defused the way `knowledge get` defuses its text."""
-    if not cfg.scan_secrets:
-        return text
-    from akasha.security import redact
-
-    return redact(text)[0]
-
-
-def _replaced_settings(cfg, name: str, settings: FeedSettings) -> tuple[list[str], bool]:
-    """Which setting names the flags changed, and whether the stored ones were unreadable.
-
-    A partial object replaces the rest, key included, which changes how every row is
-    addressed, so neither a replace nor an unreadable predecessor may be silent. Unreadable
-    still counts as none: `feed` reports the invalid dataset, and refusing here would block
-    the repair re-feed that fixes it.
-    """
-    doc = feed_core._dataset_doc(cfg, name)
-    if doc is None:
-        return [], False
-    try:
-        stored = feed_core._settings_from(markdown.parse_frontmatter(doc.read_text())[0], name)
-    except (ValueError, OSError):
-        return [], True
-    changed = [field.name for field in dataclasses.fields(FeedSettings)
-               if getattr(stored, field.name) != getattr(settings, field.name)]
-    return changed, False
-
-
-def _identity(unit) -> str:
-    return f"key:{unit.key}" if unit.key is not None else unit.locator
-
-
-def _row_line(cfg, identity: str, label: str, fields) -> str:
-    names = ", ".join(_scrub(cfg, name) for name in fields)
-    return f"  {_scrub(cfg, identity)} {_scrub(cfg, label)}" + (f": {names}" if names else "")
-
-
-def cmd_feed_add(args) -> int:
-    conn, cfg = _ctx()
-    name = args.as_name
-    settings = _selected_settings(args)
-    # The replace is reported from outside the lock on purpose: a race here can only make
-    # the warning wrong, never the feed. The key rule needs the lock, so it lives in core.
-    replaced, unreadable = (_replaced_settings(cfg, name, settings) if settings is not None
-                            else ([], False))
-    result = feed_core.feed(conn, cfg, Path(args.file).expanduser().resolve(), name,
-                            settings, args.repo,
-                            line_cap=0 if args.full else feed_core.CHANGE_LINE_CAP)
-    for old_header, new_header in result.renamed:
-        print(f"renamed: {_scrub(cfg, old_header)} -> {_scrub(cfg, new_header)}")
-    if replaced:
-        print(f"settings replaced: {', '.join(replaced)}")
-    elif unreadable:
-        print("stored settings were unreadable and were replaced")
-    for warning in result.warnings:
-        print(_scrub(cfg, warning))
-    if result.redacted:
-        print(f"redacted: {result.redacted}")
-    if result.unchanged:
-        print("unchanged")
-        return 0
-    diff = result.diff
-    if diff is None:
-        print(f"first feed: {result.units} units")
-        return 0
-    print(f"+{len(diff.added)} -{len(diff.removed)} ~{len(diff.changed)}")
-    entries = ([(_identity(unit), unit.label, sorted(unit.fields), []) for unit in diff.added]
-               + [(_identity(unit), unit.label, sorted(unit.fields), [])
-                  for unit in diff.removed]
-               + [(change.identity, change.label, change.fields, change.lines)
-                  for change in diff.changed])
-    shown = entries if args.full else entries[:feed_core.CHANGE_LINE_CAP]
-    for identity, label, fields, lines in shown:
-        print(_row_line(cfg, identity, label, fields))
-        for line in lines:
-            print(f"    {_scrub(cfg, line)}")
-    if len(entries) > len(shown):
-        print(f"  … {len(entries) - len(shown)} more (use --full)")
-    return 0
-
-
-def cmd_feed_list(args) -> int:
-    conn, _cfg = _ctx()
-    rows = conn.execute("SELECT path FROM documents WHERE kind = 'dataset'"
-                        " AND deleted_at IS NULL ORDER BY path").fetchall()
-    if not rows:
-        print("no datasets")
-        return 0
-    for row in rows:
-        path = Path(row["path"])
-        meta, body = markdown.parse_frontmatter(path.read_text())
-        name = meta.get("dataset") or path.stem
-        units = conn.execute("SELECT COUNT(*) AS n FROM feed_units WHERE dataset = ?",
-                             (name,)).fetchone()["n"]
-        # The newest change-log stamp is the last feed's date; `updated_at` moves with
-        # every index run and would not be a feed date. Split on the heading's own line,
-        # so a field named `### x` cannot answer before the log does.
-        fed = body.split("\n### ", 1)[1][:10] if "\n### " in body else "-"
-        print(f"{name}  {meta.get('repo') or '-'}  {units} units  fed {fed}  "
-              f"{meta.get('file')}")
-    return 0
-
-
-def _unit_row(cfg, unit) -> dict:
-    """One row as it is printed: defused by the scan policy, with the locator as stored
-    because `row:N` is the row, not export data."""
-    # Two headers can redact to one placeholder; `clean_headers` numbers the later one the
-    # way it numbers a duplicate column, where a dict keyed by the scrubbed name would
-    # drop a whole field.
-    names, _renamed = clean_headers([_scrub(cfg, field) for field in unit.fields])
-    return {"locator": unit.locator,
-            "key": _scrub(cfg, unit.key) if unit.key is not None else None,
-            "label": _scrub(cfg, unit.label),
-            "fields": {name: _scrub(cfg, value)
-                       for name, value in zip(names, unit.fields.values())}}
-
-
-def _print_unit(row: dict) -> None:
-    print(f"locator: {row['locator']}")
-    print(f"key: {row['key'] if row['key'] is not None else '-'}")
-    print(f"label: {row['label']}")
-    for field, value in row["fields"].items():
-        print(f"{field}: {value}")
-
-
-def cmd_feed_get(args) -> int:
-    conn, cfg = _ctx()
-    row = _unit_row(cfg, feed_core.get_unit(conn, args.name, args.locator))
-    if args.json:
-        print(json.dumps(row, indent=2))
-        return 0
-    _print_unit(row)
-    return 0
-
-
-def cmd_feed_query(args) -> int:
-    conn, cfg = _ctx()
-    fields = [name.strip() for name in args.fields.split(",")] if args.fields else None
-    found = feed_core.query_units(conn, args.name, where=args.where or (),
-                                  fields=fields, limit=args.limit)
-    rows = [_unit_row(cfg, unit) for unit in found]
-    if args.json:
-        print(json.dumps(rows, indent=2))
-        return 0
-    if not rows:
-        print("no units")
-    for index, row in enumerate(rows):
-        if index:
-            print()
-        _print_unit(row)
-    return 0
-
-
-def cmd_feed_rm(args) -> int:
-    conn, cfg = _ctx()
-    doc_trash, copy_trash = feed_core.remove_dataset(conn, cfg, args.name)
-    print(f"document: {doc_trash}")
-    if copy_trash.exists():
-        # A copy deleted behind akasha's back leaves nothing to trash, and naming a path
-        # that was never written would read as a successful move.
-        print(f"copy: {copy_trash}")
-    # The trash name is `<doc id>__<name>.md`, as `restore` reads it.
-    print(f"restore with: akasha knowledge restore {doc_trash.name.partition('__')[0]}")
-    return 0
-
-
-def _error_text(args, exc) -> str:
-    """The line `main` prints for an expected failure.
-
-    A feed error quotes export text — a stored field name, a column header — so it passes
-    the same redaction the rest of that command's output does. Once, here, rather than at
-    every place a feed command can fail.
-    """
-    message = _message(exc)
-    if getattr(args, "feed_command", None) is None:
-        return message
-    try:
-        cfg = load_config()
-    except EXPECTED_ERRORS:
-        # An unloadable config is one of these errors, and re-reading it here would raise
-        # out of the handler that prints this line. An unreadable policy is unknown, not
-        # off: a secret on the line matters more than a false positive.
-        from akasha.security import redact
-
-        return redact(message)[0]
-    return _scrub(cfg, message)
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="akasha",
@@ -757,7 +545,6 @@ def build_parser() -> argparse.ArgumentParser:
             "destructive, nothing else deletes data:\n"
             "  akasha knowledge rm ID     move a document to trash (recoverable)\n"
             "  akasha knowledge purge     permanently delete trashed documents\n"
-            "  akasha feed rm NAME        move a dataset to trash (recoverable)\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -802,50 +589,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--exclude", action="append", default=[],
                    help="skip files matching this glob (repeatable)")
     p.set_defaults(func=cmd_index_add)
-
-    p_feed = sub.add_parser("feed", help="feed a .csv/.xlsx export as a searchable dataset")
-    fd_sub = p_feed.add_subparsers(dest="feed_command", required=True, metavar="command")
-
-    p = fd_sub.add_parser("add", help="feed a file; reports what changed since the last feed")
-    p.add_argument("file", metavar="FILE", help="the .csv or .xlsx export to feed")
-    p.add_argument("--as", dest="as_name", required=True, metavar="NAME",
-                   help="dataset name; feeding it again replaces the stored rows")
-    p.add_argument("--repo", help="repo the dataset belongs to; defaults to the current checkout")
-    p.add_argument("--key", help="column whose value addresses a row across re-feeds")
-    p.add_argument("--sheet", help="xlsx sheet name; defaults to the first sheet")
-    p.add_argument("--header-row", dest="header_row", type=_header_row, metavar="N",
-                   help="row holding the column headers (default 1)")
-    p.add_argument("--require", action="extend", nargs="+", metavar="C",
-                   help="keep only rows with a value in this column (repeatable)")
-    p.add_argument("--exclude", action="extend", nargs="+", metavar="C",
-                   help="drop this column from the stored rows (repeatable)")
-    p.add_argument("--label", help="row label template, e.g. '{id} {city}'")
-    p.add_argument("--full", action="store_true",
-                   help="print every row and change line, not the first 50")
-    p.set_defaults(func=cmd_feed_add)
-
-    p = fd_sub.add_parser("list", help="the fed datasets, with repo, units, date and copy")
-    p.set_defaults(func=cmd_feed_list)
-
-    p = fd_sub.add_parser("get", help="print one row, addressed as `row:N` or `key:V`")
-    p.add_argument("name", help="dataset the row belongs to")
-    p.add_argument("locator", metavar="LOCATOR", help="the row to print, e.g. row:2 or key:bolt")
-    p.add_argument("--json", action="store_true", help="print the row as JSON")
-    p.set_defaults(func=cmd_feed_get)
-
-    p = fd_sub.add_parser("query", help="filter rows; every --where item must match")
-    p.add_argument("name", help="dataset to filter")
-    p.add_argument("--where", action="extend", nargs="+", metavar="EXPR",
-                   help="FIELD=VALUE (exact) or FIELD~VALUE (contains), case-insensitive; "
-                        "repeatable, and all must match")
-    p.add_argument("--fields", metavar="F,F", help="comma-separated fields to return")
-    p.add_argument("--limit", type=int, default=20, help="how many rows to return (default 20)")
-    p.add_argument("--json", action="store_true", help="print the rows as JSON")
-    p.set_defaults(func=cmd_feed_query)
-
-    p = fd_sub.add_parser("rm", help="move a dataset's document and copy to trash; recoverable")
-    p.add_argument("name", help="dataset to remove")
-    p.set_defaults(func=cmd_feed_rm)
 
     kb_sub = sub.add_parser("knowledge", help="search, write and maintain the knowledge base"
                             ).add_subparsers(dest="kb_command", required=True, metavar="command")
@@ -1014,5 +757,5 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return args.func(args)
     except EXPECTED_ERRORS as exc:
-        print(_error_text(args, exc))
+        print(_message(exc))
         return 1

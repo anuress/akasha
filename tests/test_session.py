@@ -68,17 +68,6 @@ def test_each_session_writes_to_the_repo_of_its_own_checkout(env, tmp_path):
     assert repos == ["sample-repo", "other-repo"]
 
 
-def test_a_relative_feed_path_and_its_repo_come_from_the_sessions_checkout(env, tmp_path):
-    """An agent names a file as it sees it, from its own directory."""
-    checkout = _checkout(tmp_path / "sample-repo")
-    (checkout / "prices.csv").write_text("item,note\nbolt,Brass fastener\n")
-
-    result = _in(Session(checkout), "knowledge_feed",
-                 {"path": "prices.csv", "name": "prices", "settings": {"key": "item"}})
-
-    assert result.get("repo") == "sample-repo", result
-
-
 def test_overlapping_searches_can_expire_the_same_entry(tmp_path):
     """One session's tool calls run in parallel, so two sweeps can both see an old entry;
     the slower one must not fail because the faster one already dropped it."""
