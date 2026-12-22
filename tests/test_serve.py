@@ -103,13 +103,18 @@ def test_a_fallback_that_cannot_be_recorded_is_printed_and_still_serves(serve, h
 
 def test_serve_starts_in_a_directory_that_was_deleted(serve, home):
     """Agents are restarted in worktrees that are already gone. There is no repo to derive
-    there, which is no reason to be without the tools."""
+    there, not even that of a home which is a checkout itself, and that is no reason to be
+    without the tools."""
+    subprocess.run(["git", "init", "-q"], cwd=home, check=True)
     (home / "gone").mkdir()
     process = serve("-c", "import os, sys; os.chdir('gone'); os.rmdir('../gone'); "
                           "sys.argv = ['akasha', 'serve']; "
                           "from akasha.__main__ import main; sys.exit(main())")
 
-    assert "result" in Client(process.stdout, process.stdin).call("tools/list", {})
+    written = Client(process.stdout, process.stdin).tool(
+        "knowledge_write", title="One", body="text")
+
+    assert written["repo"] != home.name
 
 
 def test_everything_but_a_bare_serve_goes_to_the_cli(serve, home):

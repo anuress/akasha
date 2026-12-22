@@ -244,6 +244,19 @@ def test_a_client_that_sends_before_it_reads_is_not_blocked(proxies):
     assert ids == {client.last_id - 1, client.last_id}
 
 
+def test_a_session_ends_even_with_a_reply_nobody_reads(proxies):
+    """A client may wait for its server to exit before it reads what is left."""
+    process = proxies.start()
+    client = proxies.client(process)
+    doc = client.tool("knowledge_write", title="Long", body="x" * 600_000, repo="r")
+    client.start("tools/call", {"name": "knowledge_get", "arguments": {
+        "id": doc["id"], "max_chars": 600_000, "offset": 0}})
+    until(lambda: False, 0.5)           # for the reply to fill the pipe
+    process.stdin.close()
+
+    assert process.wait(10) == 0
+
+
 def test_a_line_nested_too_deep_to_parse_does_not_end_the_session(proxies):
     client = proxies.client()
     client.writer.write(b'{"a":' + b"[" * 100_000 + b"]" * 100_000 + b"}\n")

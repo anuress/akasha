@@ -313,8 +313,9 @@ def run(connect_timeout: float = 10) -> str | None:
             if 0 in ready:
                 data = os.read(0, 65536)
                 if not data:
-                    while session.out:
-                        del session.out[:os.write(1, session.out)]
+                    # What the client still takes; it may be waiting for this exit instead.
+                    while session.out and select.select([], [1], [], 1)[1]:
+                        del session.out[:os.write(1, session.out[:select.PIPE_BUF])]
                     return None         # a write still running completes in the daemon
                 *lines, partial = (partial + data).split(b"\n")
                 for line in lines:

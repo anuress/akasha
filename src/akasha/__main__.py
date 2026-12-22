@@ -25,10 +25,10 @@ def main() -> int:
     try:
         os.getcwd()
     except FileNotFoundError:
-        # A removed worktree. No repo can be derived from it, but the tools still work.
+        # A removed worktree. The root belongs to no checkout, which a home directory can.
         print("akasha: the working directory no longer exists; no repo is assumed",
               file=sys.stderr)
-        os.chdir(os.path.expanduser("~"))
+        os.chdir("/")
 
     from akasha import proxy
 
