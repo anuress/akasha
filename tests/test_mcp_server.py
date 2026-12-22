@@ -119,7 +119,7 @@ def test_tools_expose_exactly_the_documented_parameters():
     """The schema is the caller's whole contract: a parameter that appears without being
     documented here is one a caller may start passing."""
     documented = {
-        "knowledge_search": {"all_repos", "feature", "include_archived", "kind",
+        "knowledge_search": {"all_repos", "feature", "kind",
                              "limit", "max_chars", "query", "repo", "source"},
         "knowledge_get": {"id", "max_chars", "offset", "section"},
         "knowledge_write": {"body", "feature", "kind", "repo", "supersedes", "title"},

@@ -145,7 +145,6 @@ def _knowledge_search(args: dict):
     hits = do_search(
         conn, args["q"], cfg=cfg, repo=repo, feature=args.get("feature"),
         source=args.get("source"), kind=args.get("kind"), limit=limit,
-        include_archived=args.get("include_archived", False),
         all_repos=args.get("all_repos", False))
     max_chars = args.get("max_chars", MAX_HIT_CHARS)
 
@@ -615,12 +614,11 @@ def build_server():
     @server.tool(description=DESCRIPTIONS["knowledge_search"])
     def knowledge_search(query: str, repo: str | None = None, feature: str | None = None,
                          source: str | None = None, kind: str | None = None,
-                         limit: int = 5, include_archived: bool = False,
-                         all_repos: bool = False,
+                         limit: int = 5, all_repos: bool = False,
                          max_chars: int = MAX_HIT_CHARS) -> str:
         return _json(call_tool("knowledge_search", {
             "q": query, "repo": repo, "feature": feature, "source": source, "kind": kind,
-            "limit": limit, "include_archived": include_archived, "all_repos": all_repos,
+            "limit": limit, "all_repos": all_repos,
             "max_chars": max_chars}))
 
     @server.tool(description=DESCRIPTIONS["knowledge_get"])
