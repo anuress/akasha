@@ -214,13 +214,12 @@ def search(
     limit: int = 5,
     include_archived: bool = False,
     all_repos: bool = False,
-    match_mode: str = "auto",
     cfg=None,
     exclude_document_id: str | None = None,
     terms: list[str] | None = None,
 ) -> list[Hit]:
-    """Search chunks. `auto` tries strict AND, then degrades to OR rather than
-    returning nothing — a four-word question rarely has every word in one chunk.
+    """Search chunks. Tries strict AND, then degrades to OR rather than returning
+    nothing — a four-word question rarely has every word in one chunk.
 
     `exclude_document_id` drops one document at the SQL level, lexical and dense both,
     for `link_candidates` re-scanning a document that is already indexed: a query built
@@ -229,14 +228,6 @@ def search(
     `terms` replaces the words of `q` on the lexical side, matched as OR; the dense side
     still reads `q` whole.
     """
-    # Normalize caller vocabulary once so every entry point shares the same semantics.
-    # Validate once so every entry point fails alike; otherwise a bad value could silently
-    # match nothing or fall through to another strategy.
-    match_mode = {"or": "any", "strict": "all"}.get(match_mode, match_mode)
-    if match_mode not in ("auto", "all", "any"):
-        raise ValueError(
-            f"match_mode must be one of: auto, all, any, or, strict; got {match_mode!r}"
-        )
     if not q.strip():
         return []
     filters = _filters(conn, source, kind, feature)
@@ -259,10 +250,9 @@ def search(
     attempts = [(_escape(q, "all"), False, False)]
     if scoped:
         attempts.append((_escape(q, "all"), False, True))
-    if match_mode != "all":
-        attempts.append((_escape(q, "any"), True, False))
-        if scoped:
-            attempts.append((_escape(q, "any"), True, True))
+    attempts.append((_escape(q, "any"), True, False))
+    if scoped:
+        attempts.append((_escape(q, "any"), True, True))
     if terms is not None:
         attempts = [(_escape(" ".join(terms), "any"), True, False)] if terms else []
 

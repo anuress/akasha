@@ -33,7 +33,7 @@ def _search(conn, query, ids, count=None, ts=None):
     stamps `now()`, so a window-boundary test has to move the row after the fact."""
     count = len(ids) if count is None else count
     event_id = emit(conn, "knowledge.searched", query=query, ids=ids, count=count,
-                    mode="default", match_mode="auto")
+                    mode="default")
     if ts is not None:
         conn.execute("UPDATE events SET ts=? WHERE id=?", (ts, event_id))
         conn.commit()

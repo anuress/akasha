@@ -120,7 +120,7 @@ def test_tools_expose_exactly_the_documented_parameters():
     documented here is one a caller may start passing."""
     documented = {
         "knowledge_search": {"all_repos", "feature", "include_archived", "kind",
-                             "limit", "match_mode", "max_chars", "query", "repo", "source"},
+                             "limit", "max_chars", "query", "repo", "source"},
         "knowledge_get": {"id", "max_chars", "offset", "section"},
         "knowledge_write": {"body", "feature", "kind", "repo", "supersedes", "title"},
         "knowledge_update": {"body", "expected_updated", "id", "kind", "match",
@@ -688,7 +688,6 @@ def test_the_core_still_lets_the_cli_change_a_convention(env, convention):
     ("knowledge_search", {"q": "x", "limit": 0}),
     ("knowledge_search", {"q": "x", "limit": -3}),
     ("knowledge_get", {"id": "x", "offset": -1}),
-    ("knowledge_search", {"q": "x", "match_mode": "fuzzy"}),
 ])
 def test_out_of_range_arguments_are_refused(env, tool, args):
     assert "error" in call_tool(tool, args)

@@ -31,30 +31,8 @@ def test_zero_result_and_query_falls_back_to_or(env):
     conn, _ = env
     # "sweep" and "caching" never co-occur in one chunk
     hits = search(conn, "caching sweep", all_repos=True)
-    assert hits, "auto mode should degrade rather than return nothing"
+    assert hits, "a search should degrade rather than return nothing"
     assert all(h.relaxed for h in hits)
-
-
-def test_explicit_all_mode_does_not_fall_back(env):
-    conn, _ = env
-    assert search(conn, "caching sweep", all_repos=True, match_mode="all") == []
-
-
-def test_explicit_any_mode_is_relaxed_from_the_start(env):
-    conn, _ = env
-    hits = search(conn, "caching sweep", all_repos=True, match_mode="any")
-    assert hits and all(h.relaxed for h in hits)
-
-
-def test_or_alias_matches_any_for_agents_using_the_short_form(env):
-    conn, _ = env
-    hits = search(conn, "caching sweep", all_repos=True, match_mode="or")
-    assert hits and all(h.relaxed for h in hits)
-
-
-def test_strict_alias_matches_all_without_falling_back_for_agents(env):
-    conn, _ = env
-    assert search(conn, "caching sweep", all_repos=True, match_mode="strict") == []
 
 
 def test_a_repo_scope_widens_but_source_and_kind_stay_hard(env):

@@ -146,7 +146,7 @@ def _knowledge_search(args: dict):
         conn, args["q"], cfg=cfg, repo=repo, feature=args.get("feature"),
         source=args.get("source"), kind=args.get("kind"), limit=limit,
         include_archived=args.get("include_archived", False),
-        all_repos=args.get("all_repos", False), match_mode=args.get("match_mode", "auto"))
+        all_repos=args.get("all_repos", False))
     max_chars = args.get("max_chars", MAX_HIT_CHARS)
 
     sections = _section_index(conn, hits)
@@ -183,8 +183,7 @@ def _knowledge_search(args: dict):
     query_text, _ = redact(args["q"])
     _log_read(conn, "knowledge.searched", query=query_text,
               ids=[h.document_id for h in hits], count=len(hits),
-              mode="all_repos" if args.get("all_repos") else ("repo" if repo else "default"),
-              match_mode=args.get("match_mode", "auto"))
+              mode="all_repos" if args.get("all_repos") else ("repo" if repo else "default"))
     return out
 
 
@@ -617,12 +616,12 @@ def build_server():
     def knowledge_search(query: str, repo: str | None = None, feature: str | None = None,
                          source: str | None = None, kind: str | None = None,
                          limit: int = 5, include_archived: bool = False,
-                         all_repos: bool = False, match_mode: str = "auto",
+                         all_repos: bool = False,
                          max_chars: int = MAX_HIT_CHARS) -> str:
         return _json(call_tool("knowledge_search", {
             "q": query, "repo": repo, "feature": feature, "source": source, "kind": kind,
             "limit": limit, "include_archived": include_archived, "all_repos": all_repos,
-            "match_mode": match_mode, "max_chars": max_chars}))
+            "max_chars": max_chars}))
 
     @server.tool(description=DESCRIPTIONS["knowledge_get"])
     def knowledge_get(id: str, max_chars: int | None = None, offset: int | None = None,

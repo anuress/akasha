@@ -168,8 +168,7 @@ def cmd_search(args) -> int:
     repo, feature = _repo_feature(cfg, args, conn)
     hits = do_search(conn, args.query, cfg=cfg, repo=repo, feature=feature,
                      source=args.source, kind=args.kind, limit=args.limit,
-                     include_archived=args.include_archived, all_repos=args.all,
-                     match_mode=args.match_mode)
+                     include_archived=args.include_archived, all_repos=args.all)
     cap = args.max_chars
     if args.json:
         print(json.dumps([_capped(h, cap) for h in hits], indent=2))
@@ -585,8 +584,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--include-archived", action="store_true",
                    help="include documents hidden from default search")
     p.add_argument("--all", action="store_true", help="search every repo, not just this one")
-    p.add_argument("--match", dest="match_mode", choices=["auto", "all", "any", "or", "strict"], default="auto",
-                   help="auto retries as OR when strict AND finds nothing")
     p.add_argument("--max-chars", type=int, dest="max_chars",
                    help="cut each hit's text to this many characters (default 400 in the "
                         "listing, uncut with --json)")

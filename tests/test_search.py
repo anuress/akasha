@@ -351,15 +351,6 @@ def test_as_dict_omits_repo_when_there_is_none():
                path="/p.md", heading="h", text="t").as_dict()["repo"] == "sample-repo"
 
 
-def test_an_unknown_match_mode_is_refused(tmp_path):
-    """A typo in match_mode must not silently fall through to a different strategy."""
-    from akasha.db import connect
-
-    with pytest.raises(ValueError, match="match_mode") as error:
-        search(connect(tmp_path / "s.db"), "x", match_mode="fuzzy")
-    assert "auto, all, any, or, strict" in str(error.value)
-
-
 def test_lexical_hits_keep_a_visible_score_on_a_small_corpus(tmp_path):
     """BM25 on a few short documents is tiny; rounding it to 2 places showed a real
     match as 0.0, which reads as no match."""
