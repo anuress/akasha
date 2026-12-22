@@ -15,7 +15,7 @@ from akasha.config import load_config
 from akasha.config_edit import (ConfigWriteError, _split_section, get_key, set_key,
                                 unset_key, write_config)
 from akasha.db import connect
-from akasha.features import add_alias, list_features, resolve_feature, show as feature_show
+from akasha.features import list_features, resolve_feature, show as feature_show
 from akasha.gitctx import git_context, resolve_repo
 from akasha.index import forget, index_all
 from akasha.search import search as do_search
@@ -407,14 +407,6 @@ def cmd_feature_show(args) -> int:
     return 0
 
 
-def cmd_feature_alias(args) -> int:
-    conn, _ = _ctx()
-    add_alias(conn, args.slug, args.alias)
-    conn.commit()
-    print(f"{args.alias} -> {args.slug}")
-    return 0
-
-
 def cmd_hook(args) -> int:
     from akasha import hooks
 
@@ -701,10 +693,6 @@ def build_parser() -> argparse.ArgumentParser:
     p = f_sub.add_parser("show", help="how many documents carry a feature")
     p.add_argument("slug", help="feature to summarise")
     p.set_defaults(func=cmd_feature_show)
-    p = f_sub.add_parser("alias", help="point an alias at a feature so shorthand resolves to it")
-    p.add_argument("slug", help="feature the alias should resolve to")
-    p.add_argument("alias", help="shorthand that resolves to it")
-    p.set_defaults(func=cmd_feature_alias)
 
     p = sub.add_parser("hook", help="agent hook entrypoint; post-tool reads a JSON payload on stdin")
     p.add_argument("event", choices=["session-start", "post-tool"],

@@ -291,21 +291,18 @@ def test_timeline_and_related(home, capsys):
 
 # --- feature ---------------------------------------------------------------------------
 
-def test_feature_show_alias_and_list(home, capsys):
+def test_feature_show_and_list(home, capsys):
     _write(capsys, "--title", "T", "--body", "## A\nx", "--repo", "r",
            "--feature", "summer-reading-program")
-    assert main(["feature", "alias", "summer-reading-program", "summer-reading"]) == 0
-    capsys.readouterr()
-    assert main(["feature", "show", "summer-reading"]) == 0
+    assert main(["feature", "show", "summer-reading-program"]) == 0
     assert "docs: 1" in _out(capsys)
     assert main(["feature", "list"]) == 0
     assert "summer-reading-program" in _out(capsys)
 
 
 def test_feature_unknown_slug_fails_with_a_message(home, capsys):
-    assert main(["feature", "alias", "never-seen", "ns"]) == 1
-    assert "unknown feature" in _out(capsys)
     assert main(["feature", "show", "never-seen"]) == 1
+    assert "unknown feature" in _out(capsys)
 
 
 # --- index -----------------------------------------------------------------------------

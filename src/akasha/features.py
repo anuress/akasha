@@ -2,7 +2,6 @@
 cannot drift."""
 from __future__ import annotations
 
-import json
 import sqlite3
 
 from akasha.db import new_id, now
@@ -15,37 +14,20 @@ def _norm(slug: str) -> str:
 def resolve_feature(
     conn: sqlite3.Connection, slug: str, repo: str | None = None, create: bool = True
 ) -> str | None:
-    """Return the feature id for a slug, following aliases. Optionally create it."""
+    """Return the feature id for a slug. Optionally create it."""
     key = _norm(slug)
     row = conn.execute("SELECT id FROM features WHERE slug = ?", (key,)).fetchone()
     if row:
         return row["id"]
-    for candidate in conn.execute("SELECT id, aliases FROM features"):
-        if key in [_norm(a) for a in json.loads(candidate["aliases"])]:
-            return candidate["id"]
     if not create:
         return None
     fid = new_id("f")
     conn.execute(
-        "INSERT INTO features (id, slug, title, repo, status, aliases, created_at, updated_at)"
-        " VALUES (?, ?, ?, ?, 'active', '[]', ?, ?)",
+        "INSERT INTO features (id, slug, title, repo, status, created_at, updated_at)"
+        " VALUES (?, ?, ?, ?, 'active', ?, ?)",
         (fid, key, slug.strip(), repo, now(), now()),
     )
     return fid
-
-def add_alias(conn: sqlite3.Connection, slug: str, alias: str) -> None:
-    """Point `alias` at the feature identified by `slug`."""
-    fid = resolve_feature(conn, slug, create=False)
-    if fid is None:
-        raise ValueError(f"unknown feature: {slug}")
-    row = conn.execute("SELECT aliases FROM features WHERE id = ?", (fid,)).fetchone()
-    aliases = json.loads(row["aliases"])
-    if _norm(alias) not in [_norm(a) for a in aliases]:
-        aliases.append(_norm(alias))
-    conn.execute(
-        "UPDATE features SET aliases = ?, updated_at = ? WHERE id = ?",
-        (json.dumps(aliases), now(), fid),
-    )
 
 def list_features(
     conn: sqlite3.Connection, repo: str | None = None, status: str | None = None
@@ -62,8 +44,7 @@ def list_features(
     return [dict(r) for r in conn.execute(sql, params)]
 
 def show(conn: sqlite3.Connection, slug: str) -> dict:
-    """A feature and how many live documents carry it. Names the canonical slug, so an
-    alias answers with the feature it points at."""
+    """A feature and how many live documents carry it."""
     fid = resolve_feature(conn, slug, create=False)
     if fid is None:
         raise ValueError(f"unknown feature: {slug}")

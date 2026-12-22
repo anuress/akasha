@@ -33,8 +33,7 @@ def test_documents_carry_only_the_columns_a_kept_feature_reads(tmp_path):
 def test_features_are_a_plain_grouping_tag(tmp_path):
     conn = connect(tmp_path / "s.db")
     assert _columns(conn, "features") == {
-        "id", "slug", "title", "repo", "status", "aliases",
-        "created_at", "updated_at", "deleted_at"}
+        "id", "slug", "title", "repo", "status", "created_at", "updated_at", "deleted_at"}
 
 
 def test_events_carry_a_kind_and_a_payload_only(tmp_path):

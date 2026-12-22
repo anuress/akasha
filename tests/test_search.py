@@ -84,14 +84,6 @@ def test_archived_excluded_by_default(env):
     assert all("web" not in h.path for h in hits)
 
 
-def test_alias_query_returns_canonical_feature_docs(env):
-    conn, _ = env
-    conn.execute("UPDATE features SET aliases='[\"old-alias\"]' WHERE slug='catalog-cache'")
-    conn.commit()
-    hits = search(conn, "cache", feature="old-alias", all_repos=True)
-    assert hits
-
-
 def test_search_with_no_embeddings_never_errors(env):
     conn, _ = env
     assert isinstance(search(conn, "nonexistent-term-xyz", all_repos=True), list)
