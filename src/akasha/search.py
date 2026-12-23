@@ -321,7 +321,8 @@ def _fuse_with_vectors(conn, cfg, q, hits, repo, all_repos, limit, filters,
 
     Ranks, not scores: BM25 is unbounded and query-dependent while cosine is [0,1], so
     adding them would let BM25 decide everything. RRF discards magnitude and rewards
-    agreement between the two retrievers instead.
+    agreement between the two retrievers instead. The lexical ranking counts for more,
+    because it is the better of the two.
     """
     from akasha import vectors
 
@@ -359,7 +360,7 @@ def _fuse_with_vectors(conn, cfg, q, hits, repo, all_repos, limit, filters,
 
     by_id = {h.id: h for h in hits}
     fused: list[Hit] = []
-    for doc in rrf_merge([lexical_docs, dense_docs]):
+    for doc in rrf_merge([lexical_docs, dense_docs], weights=(1.0, DENSE_WEIGHT)):
         chunk_id = best_chunk.get(doc)
         hit = by_id.get(chunk_id) or _hit_for_chunk(
             conn, chunk_id, include_archived=include_archived)
@@ -396,10 +397,18 @@ def _hit_for_chunk(conn, chunk_id: str, include_archived: bool = False) -> Hit |
                heading=row["heading"] or "", text=row["body"])
 
 
-def rrf_merge(lists: list[list[str]], k: int = 60) -> list[str]:
-    """Reciprocal-rank fusion. No weights to tune; presence in both lists wins."""
+# Measured on 771 logged queries, against the document the agent then opened: equal weights
+# at k=60 put it first less often than BM25 alone did. These keep BM25's first place and
+# the documents only vectors find. Nearby values score the same.
+DENSE_WEIGHT = 0.3
+RRF_K = 5
+
+
+def rrf_merge(lists: list[list[str]], weights: tuple[float, ...] | None = None,
+              k: int = RRF_K) -> list[str]:
+    """Reciprocal-rank fusion. Each list counts by its weight, equally when none are given."""
     scores: dict[str, float] = {}
-    for ranked in lists:
+    for ranked, weight in zip(lists, weights or [1.0] * len(lists)):
         for rank, item in enumerate(ranked):
-            scores[item] = scores.get(item, 0.0) + 1.0 / (k + rank + 1)
+            scores[item] = scores.get(item, 0.0) + weight / (k + rank + 1)
     return sorted(scores, key=lambda i: scores[i], reverse=True)

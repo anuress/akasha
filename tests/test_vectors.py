@@ -545,3 +545,27 @@ def test_a_failed_store_keeps_the_vectors_already_there(env):
                              encode=lambda texts: np.ones((len(texts), 3), dtype=np.float32))
 
     assert before and vectors._stored_ids(conn) == before
+
+
+def test_fusion_trusts_the_keyword_ranking_more_than_the_vectors(env, monkeypatch):
+    """BM25 ranks engineering notes better than static vectors do, so agreement in the
+    middle of both lists must not displace the keyword side's first answer. The vectors'
+    first answer still lifts a document the keyword side ranked low, or they add nothing."""
+    from akasha import vectors
+    from akasha.search import search
+
+    conn, cfg = env
+    for n in range(1, 6):
+        add_doc(conn, cfg, f"Doc {n}", f"## Part {n}\n" + "shelving " * n + "filler " * (12 - n),
+                repo="r", feature="f")
+    order = [h.document_id for h in search(conn, "shelving", all_repos=True, limit=5)]
+    assert len(order) == 5
+    chunk = {r["document_id"]: r["id"] for r in conn.execute("SELECT id, document_id FROM chunks")}
+    monkeypatch.setattr(vectors, "enabled", lambda cfg: True)
+
+    def fused(dense):
+        monkeypatch.setattr(vectors, "nearest", lambda *a, **k: [chunk[d] for d in dense])
+        return [h.document_id for h in search(conn, "shelving", all_repos=True, limit=5, cfg=cfg)]
+
+    assert fused([order[4], order[3], order[2]])[0] == order[0]
+    assert fused([order[2]])[0] == order[2]
