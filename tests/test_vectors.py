@@ -502,6 +502,8 @@ def test_a_filter_holds_for_what_only_vectors_find(env, monkeypatch, filters):
     from akasha.search import search
 
     conn, cfg = env
+    if not vectors.available(conn):
+        pytest.skip("sqlite-vec not loadable here")
     monkeypatch.setattr(vectors, "_encoder", _stub_embedder)
     wanted = conn.execute("SELECT id FROM documents WHERE title = 'Renewal guard'").fetchone()["id"]
     feature = conn.execute("INSERT INTO features (id, slug, created_at, updated_at)"
@@ -536,6 +538,8 @@ def test_a_failed_store_keeps_the_vectors_already_there(env):
     from akasha import vectors
 
     conn, cfg = env
+    if not vectors.available(conn):
+        pytest.skip("sqlite-vec not loadable here")
     vectors.index_chunks(conn, cfg, encode=_stub_embedder(), dim=8)
     before = vectors._stored_ids(conn)
     cfg.embeddings_provider = "another"
