@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from akasha.config import IndexRoot, load_config
@@ -162,3 +164,20 @@ def test_write_refuses_a_repo_folder_that_resolves_outside_the_knowledge_dir(env
     with pytest.raises(ValueError, match="repo"):
         write(conn, cfg, "T", "## H\nb", repo="linked")
     assert list(outside.iterdir()) == []
+
+
+def test_update_refuses_a_status_search_does_not_know(env):
+    """Search answers from known statuses only, so any other one hides the document for
+    good while the update reports success."""
+    conn, cfg = env
+    doc_id = write(conn, cfg, "Opening hours", "## A\ncontent here\n", repo="r")
+    path = Path(conn.execute("SELECT path FROM documents WHERE id=?", (doc_id,)).fetchone()["path"])
+    before = path.read_text()
+
+    with pytest.raises(ValueError, match="active, archived"):
+        update(conn, cfg, doc_id, status="stale")
+
+    assert path.read_text() == before
+    update(conn, cfg, doc_id, status="archived")
+    update(conn, cfg, doc_id, status="active")
+    assert conn.execute("SELECT status FROM documents WHERE id=?", (doc_id,)).fetchone()["status"] == "active"

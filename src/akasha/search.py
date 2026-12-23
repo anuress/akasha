@@ -20,6 +20,7 @@ from akasha.markdown import HEADING
 # an unrecognised status (a typo in a document's frontmatter) would pass the filter and
 # rank at full weight beside every correctly-marked document.
 SEARCHABLE_STATUSES = ("active",)
+STATUSES = SEARCHABLE_STATUSES + ("archived",)
 ARCHIVED_FACTOR = 0.3
 
 

@@ -16,6 +16,7 @@ from pathlib import Path
 from akasha.config import Config
 from akasha.links import FENCE_BLOCK
 from akasha.markdown import parse_frontmatter
+from akasha.search import STATUSES
 
 NEAR_DUPLICATE_COSINE = 0.92
 # A document above knowledge_get's default window needs another call.
@@ -216,6 +217,14 @@ def check(conn: sqlite3.Connection, cfg: Config) -> list[Finding]:
     ):
         findings.append(Finding("no_chunks", "warning", row["id"],
                                 f"indexed but has no content: {row['path']}"))
+
+    for row in conn.execute(
+        "SELECT id, path, status FROM documents WHERE deleted_at IS NULL"
+        f" AND status NOT IN ({','.join('?' * len(STATUSES))})", STATUSES
+    ):
+        findings.append(Finding("unknown_status", "warning", row["id"],
+                                f"status '{row['status']}' hides it from every search; use "
+                                f"{' or '.join(STATUSES)}: {row['path']}"))
 
     # Every source, not just native: index_all does not reconcile between runs, so this is
     # the only place a vanished indexed file is reported. Severity splits on ownership:

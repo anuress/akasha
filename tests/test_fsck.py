@@ -589,3 +589,19 @@ def test_a_clean_run_records_zero(env):
     write(conn, cfg, "Only doc", "## A\ncontent here\n", repo="r")
     report(conn, cfg)
     assert cached_error_count(conn) == 0
+
+
+def test_a_status_search_does_not_know_is_reported(env):
+    """Search leaves such a document out even when archived ones are asked for, so without
+    a finding nothing says why it cannot be found."""
+    conn, cfg = env
+    path = cfg.knowledge_dir / "hours.md"
+    path.write_text("---\ntitle: Opening hours\nstatus: stale\n---\n\n## A\ncontent here\n")
+    doc_id = index_path(conn, cfg, path, "native", root=None)[0]
+    archived = write(conn, cfg, "Old hours", "## A\nother words\n", repo="r")
+    conn.execute("UPDATE documents SET status='archived' WHERE id=?", (archived,))
+
+    findings = [f for f in check(conn, cfg) if f.kind == "unknown_status"]
+
+    assert [(f.document_id, f.severity) for f in findings] == [(doc_id, "warning")]
+    assert "'stale'" in findings[0].detail and str(path) in findings[0].detail

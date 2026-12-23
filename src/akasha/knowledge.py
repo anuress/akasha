@@ -13,6 +13,7 @@ from akasha.config import Config
 from akasha.kinds import canonical_kind
 from akasha.db import brief_wait, new_id, now, transaction
 from akasha.markdown import parse_frontmatter, render
+from akasha.search import STATUSES
 from akasha.security import redact, scrub_injection
 
 # The events-retention pass imports this, so the window `stats` reports against and the
@@ -253,6 +254,10 @@ def update(
         raise ValueError(
             f"cannot set {', '.join(unsettable)}: they are identity or provenance. "
             f"Settable fields: {', '.join(sorted(SETTABLE_FIELDS))}")
+    if fields.get("status") is not None and fields["status"] not in STATUSES:
+        raise ValueError(
+            f"unknown status '{fields['status']}': search would never return the document. "
+            f"Use one of: {', '.join(STATUSES)}")
     # The transaction is also the lock between sessions: an append that landed after the
     # read below would be overwritten.
     with transaction(conn):
