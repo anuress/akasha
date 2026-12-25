@@ -425,16 +425,19 @@ def test_a_timed_out_git_does_not_wait_for_a_child_holding_the_pipes(
     assert elapsed < limit + history.KILL_GRACE + 1.0
 
 
-def test_git_attributes_cannot_change_stored_bytes(env, isolated_home, monkeypatch):
+@pytest.mark.parametrize("source", ["global", "local"])
+def test_git_attributes_cannot_change_stored_bytes(
+        env, isolated_home, monkeypatch, source):
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     conn, cfg = env
-    global_attrs = isolated_home / ".config" / "git" / "attributes"
-    global_attrs.parent.mkdir(parents=True)
-    global_attrs.write_text("* text eol=lf\n")
-    encoding = "UTF-" + "16"
-    (cfg.knowledge_dir / ".gitattributes").write_text(
-        f"*.md working-tree-encoding={encoding}\n")
-    data = b"---\r\ntitle: CRLF\r\n---\r\n\r\n## A\r\nbody\r\n"
+    if source == "global":
+        global_attrs = isolated_home / ".config" / "git" / "attributes"
+        global_attrs.parent.mkdir(parents=True)
+        global_attrs.write_text("* text eol=lf\n")
+    else:
+        (cfg.knowledge_dir / ".gitattributes").write_text(
+            "*.md working-tree-encoding=latin1\n")
+    data = "---\r\ntitle: CRLF\r\n---\r\n\r\n## A\r\ncafé\r\n".encode("utf-8")
     (cfg.knowledge_dir / "crlf.md").write_bytes(data)
     write(conn, cfg, "Opening hours", "## A\ntext\n", repo="r")
     assert _stored_bytes(cfg, "crlf.md") == data
