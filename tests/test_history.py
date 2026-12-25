@@ -44,6 +44,14 @@ def _versions(cfg, path):
             for rev in _git(cfg, "log", "--diff-filter=AM", "--format=%H", "--", name).split()]
 
 
+def _stored_bytes(cfg, name, rev="HEAD"):
+    done = subprocess.run(
+        ["git", "--git-dir", str(history.git_dir(cfg)), "show", f"{rev}:{name}"],
+        capture_output=True)
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
 def test_the_text_an_update_replaced_can_be_read_back(env):
     conn, cfg = env
     doc_id = write(conn, cfg, "Opening hours", "## A\nnine to five\n", repo="r")
@@ -200,11 +208,20 @@ def test_the_users_git_settings_and_environment_do_not_reach_the_history(
 def test_a_lock_left_by_a_killed_git_does_not_stop_the_history_for_good(env):
     conn, cfg = env
     doc_id = write(conn, cfg, "Opening hours", "## A\none\n", repo="r")
-    lock = cfg.knowledge_dir.parent / "history.git" / "index.lock"
-    lock.write_text("")
-    os.utime(lock, (1, 1))
+    repo = history.git_dir(cfg)
+    branch = _git(cfg, "symbolic-ref", "--short", "HEAD").strip()
+    locks = [repo / "index.lock", repo / "HEAD.lock",
+             repo / "refs" / "heads" / f"{branch}.lock"]
+    for lock in locks:
+        lock.write_text("")
+        os.utime(lock, (1, 1))
     update(conn, cfg, doc_id, body="## A\ntwo\n")
     assert len(_versions(cfg, _path(conn, doc_id))) == 2
+    assert not any(lock.exists() for lock in locks)
+    fresh = repo / "index.lock"
+    fresh.write_text("")
+    history._clear_dead_lock(cfg)
+    assert fresh.exists()
 
 
 def test_purge_says_that_the_history_still_has_the_text(env, capsys):
@@ -325,13 +342,14 @@ def test_a_git_that_hangs_returns_a_reason_soon_after_the_limit(
     fake.write_text("#!/bin/sh\nexec sleep 30\n")
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
-    monkeypatch.setattr(history, "AFTER_WRITE_LIMIT", 0.05)
+    limit = 0.05
+    monkeypatch.setattr(history, "AFTER_WRITE_LIMIT", limit)
     started = time.monotonic()
     reason = history.record(cfg, _path(conn, doc_id), f"update {doc_id}")
     elapsed = time.monotonic() - started
     assert reason is not None
     assert "timed out" in reason
-    assert elapsed < 2.0
+    assert elapsed < limit + history.KILL_GRACE + 0.5
 
 
 def test_a_write_succeeds_and_doctor_reports_when_git_is_slow(
@@ -362,3 +380,85 @@ def test_a_write_succeeds_and_doctor_reports_when_the_history_cannot_be_created(
     found = [f for f in doctor.check(cfg, conn, home=isolated_home) if f.kind == "history"]
     assert [f.severity for f in found] == ["note"]
     assert "NotADirectoryError" in found[0].detail
+
+
+def test_first_write_creates_a_missing_knowledge_directory_and_history(env):
+    conn, cfg = env
+    cfg.knowledge_dir.rmdir()
+    assert not cfg.knowledge_dir.exists()
+    doc_id = write(conn, cfg, "Opening hours", "## A\ntext\n", repo="r")
+    subjects = list(reversed(_git(cfg, "log", "--format=%s").splitlines()))
+    assert subjects == ["start", f"write {doc_id}"]
+    assert not conn.execute("SELECT 1 FROM events WHERE kind='history.failed'").fetchone()
+
+
+def test_a_timed_out_git_does_not_wait_for_a_child_holding_the_pipes(
+        env, tmp_path, monkeypatch):
+    conn, cfg = env
+    doc_id = write(conn, cfg, "Opening hours", "## A\ntext\n", repo="r")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    marker = tmp_path / "marker"
+    fake = bin_dir / "git"
+    fake.write_text(
+        "#!/bin/sh\n"
+        "echo ran > \"$FAKE_GIT_MARKER\"\n"
+        "if [ -n \"$FAKE_GIT_WARMUP\" ]; then exit 0; fi\n"
+        "sleep 5 &\n"
+        "wait\n")
+    fake.chmod(0o755)
+    warm = tmp_path / "warm"
+    subprocess.run(
+        [str(fake)], check=True,
+        env={**os.environ, "FAKE_GIT_MARKER": str(warm), "FAKE_GIT_WARMUP": "1"})
+    assert warm.exists()
+    monkeypatch.delenv("FAKE_GIT_WARMUP", raising=False)
+    monkeypatch.setenv("FAKE_GIT_MARKER", str(marker))
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    limit = 0.5
+    monkeypatch.setattr(history, "AFTER_WRITE_LIMIT", limit)
+    started = time.monotonic()
+    reason = history.record(cfg, _path(conn, doc_id), f"update {doc_id}")
+    elapsed = time.monotonic() - started
+    assert marker.exists()
+    assert reason is not None and "timed out" in reason
+    assert elapsed < limit + history.KILL_GRACE + 1.0
+
+
+def test_git_attributes_cannot_change_stored_bytes(env, isolated_home, monkeypatch):
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    conn, cfg = env
+    global_attrs = isolated_home / ".config" / "git" / "attributes"
+    global_attrs.parent.mkdir(parents=True)
+    global_attrs.write_text("* text eol=lf\n")
+    encoding = "UTF-" + "16"
+    (cfg.knowledge_dir / ".gitattributes").write_text(
+        f"*.md working-tree-encoding={encoding}\n")
+    data = b"---\r\ntitle: CRLF\r\n---\r\n\r\n## A\r\nbody\r\n"
+    (cfg.knowledge_dir / "crlf.md").write_bytes(data)
+    write(conn, cfg, "Opening hours", "## A\ntext\n", repo="r")
+    assert _stored_bytes(cfg, "crlf.md") == data
+    assert not conn.execute("SELECT 1 FROM events WHERE kind='history.failed'").fetchone()
+
+
+def test_a_write_to_a_denied_file_name_is_not_committed(env):
+    conn, cfg = env
+    cfg.deny_files = [*cfg.deny_files, "*secret*"]
+    write(conn, cfg, "Secret notes", "## A\nbody\n", repo="r")
+    files = list((cfg.knowledge_dir / "r").glob("*.md"))
+    assert len(files) == 1 and files[0].exists()
+    tracked = _git(cfg, "ls-tree", "-r", "--name-only", "HEAD").splitlines()
+    assert not any("secret" in name for name in tracked)
+    assert not conn.execute("SELECT 1 FROM events WHERE kind='history.failed'").fetchone()
+
+
+def test_record_skips_a_symlink(env):
+    conn, cfg = env
+    write(conn, cfg, "Opening hours", "## A\ntext\n", repo="r")
+    outside = cfg.knowledge_dir.parent / "outside.md"
+    outside.write_text("# Outside\n")
+    link = cfg.knowledge_dir / "linked.md"
+    link.symlink_to(outside)
+    assert history.record(cfg, link, "write k_x") is None
+    tracked = _git(cfg, "ls-tree", "-r", "--name-only", "HEAD").splitlines()
+    assert "linked.md" not in tracked

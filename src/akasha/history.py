@@ -61,10 +61,16 @@ def _git(cfg: Config, *args: str, timeout: float, repo: Path | None = None,
     except subprocess.TimeoutExpired:
         proc.terminate()
         try:
-            out, err = proc.communicate(timeout=KILL_GRACE)
+            proc.wait(timeout=KILL_GRACE)
         except subprocess.TimeoutExpired:
             proc.kill()
-            out, err = proc.communicate()
+            proc.wait()
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
         raise TimeoutError(f"git {args[0]}: timed out after {timeout:.1f}s") from None
     done = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
     if done.returncode not in ok:
@@ -88,6 +94,12 @@ def _locked(cfg: Config, deadline: float):
         yield
 
 
+def _trackable(path: Path, cfg: Config) -> bool:
+    """True when the history may record this path: a markdown file, not a link, not denied."""
+    return (path.suffix.lower() == ".md" and not path.is_symlink()
+            and not is_denied(path, cfg))
+
+
 def _indexable(cfg: Config) -> list[str]:
     """The knowledge-directory documents the indexer would accept."""
     root = cfg.knowledge_dir
@@ -95,9 +107,7 @@ def _indexable(cfg: Config) -> list[str]:
     for folder, _dirs, files in os.walk(root):
         for filename in files:
             path = Path(folder) / filename
-            if path.is_symlink() or not path.is_file():
-                continue
-            if path.suffix.lower() != ".md" or is_denied(path, cfg):
+            if not path.is_file() or not _trackable(path, cfg):
                 continue
             names.append(path.relative_to(root).as_posix())
     return sorted(names)
@@ -112,6 +122,9 @@ def _start(cfg: Config, deadline: float) -> None:
         shutil.rmtree(building)
     _git(cfg, "init", "-q", "--template=", repo=building,
          timeout=_remaining(deadline))
+    info = building / "info"
+    info.mkdir(parents=True, exist_ok=True)
+    (info / "attributes").write_text("* -text -ident -filter -working-tree-encoding\n")
     names = _indexable(cfg)
     if names:
         _git(cfg, "update-index", "-z", "--add", "--remove", "--stdin", repo=building,
@@ -124,12 +137,15 @@ def _start(cfg: Config, deadline: float) -> None:
 def _clear_dead_lock(cfg: Config) -> None:
     """A git killed mid-write leaves its lock behind, which would fail every later commit.
     Commits here take seconds and are serialised, so an old lock has no owner."""
-    lock = git_dir(cfg) / "index.lock"
-    try:
-        if time.time() - lock.stat().st_mtime > START_TIMEOUT:
-            lock.unlink()
-    except FileNotFoundError:
-        pass
+    repo = git_dir(cfg)
+    locks = [repo / "index.lock", repo / "HEAD.lock",
+             *repo.glob("refs/heads/*.lock")]
+    for lock in locks:
+        try:
+            if time.time() - lock.stat().st_mtime > START_TIMEOUT:
+                lock.unlink()
+        except FileNotFoundError:
+            pass
 
 
 def start(cfg: Config) -> str | None:
@@ -143,6 +159,7 @@ def start(cfg: Config) -> str | None:
         return None
     deadline = time.monotonic() + START_TIMEOUT
     try:
+        cfg.knowledge_dir.mkdir(parents=True, exist_ok=True)
         with _locked(cfg, deadline):
             if not git_dir(cfg).exists():
                 _start(cfg, deadline)
@@ -158,6 +175,8 @@ def record(cfg: Config, path: Path, message: str, limit: float | None = None) ->
     into a failure. Without git there is no history, which `akasha doctor` reports.
     """
     if not path.is_relative_to(cfg.knowledge_dir) or not available():
+        return None
+    if not _trackable(path, cfg):
         return None
     if not git_dir(cfg).exists():
         return None
