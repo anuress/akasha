@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from akasha import proxy, vectors
+from akasha import history, proxy, vectors
 from akasha.config import Config
 from akasha.db import SCHEMA_VERSION
 from akasha.fsck import cached_error_count
@@ -207,6 +207,30 @@ def _failures(conn: sqlite3.Connection) -> list[Finding]:
                     f"{failed} tool failure(s) in 7 days; `akasha knowledge stats`")]
 
 
+def _history(cfg: Config, conn: sqlite3.Connection) -> list[Finding]:
+    if not history.available():
+        return [Finding("history", "note",
+                        "off, git not found; an update cannot be undone")]
+    repo = history.git_dir(cfg)
+    findings: list[Finding] = []
+    if repo.exists():
+        try:
+            findings.append(Finding("history", "info",
+                                    f"{history.count(cfg):,} versions in {repo}"))
+        except Exception as exc:                                         # noqa: BLE001
+            findings.append(Finding("history", "error",
+                                    f"{repo} cannot be read: {type(exc).__name__}: {exc}"))
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+    rows = conn.execute(
+        "SELECT payload FROM events WHERE kind='history.failed' AND ts >= ? ORDER BY ts DESC",
+        (cutoff,)).fetchall()
+    if rows:
+        findings.append(Finding("history", "note",
+                                f"{len(rows)} version(s) not recorded in 7 days; last reason: "
+                                f"{json.loads(rows[0]['payload'])['error']}"))
+    return findings
+
+
 def _daemon(home: Path) -> list[Finding]:
     path = proxy.socket_path(home)
     reason = proxy.unsupported(path)
@@ -252,6 +276,7 @@ def check(cfg: Config, conn: sqlite3.Connection, home: Path | None = None,
         ("config", lambda: _config(config_path)),
         ("index_root", lambda: _sources(cfg, conn)),
         ("knowledge", lambda: _knowledge(conn)),
+        ("history", lambda: _history(cfg, conn)),
         ("conventions", lambda: _conventions(conn)),
         ("vectors", lambda: [_vectors(cfg, conn)]),
         ("mcp", lambda: _integrations(home)),

@@ -197,6 +197,20 @@ Agents can only archive. Everything else is CLI-only.
 | `akasha knowledge restore ID` | Brings a trashed document back |
 | `akasha knowledge purge --yes` | Permanently deletes trashed documents (`--older-than DAYS` to limit) |
 
+## Earlier versions
+
+With `git` 2.32 or newer, akasha keeps a best-effort local history of every document it
+writes in `~/.akasha/history.git`, so text an agent replaced can be read back. The
+repository has no remote, and a history failure never fails a write: `akasha doctor`
+reports versions it could not record.
+
+```sh
+git --git-dir ~/.akasha/history.git log -p -- my-repo/2026-01-05-cache-expiry.md
+```
+
+`purge` does not reach into it: to drop the history of every document, delete the
+directory. The next write starts a new one.
+
 ## Rebuilding and ids
 
 The database is derived from the files:

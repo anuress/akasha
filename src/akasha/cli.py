@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from akasha import cleanup, fsck, install, markdown, vectors
+from akasha import cleanup, fsck, history, install, markdown, vectors
 from akasha import knowledge as kb
 from akasha import links as lk
 from akasha.config import load_config
@@ -309,7 +309,11 @@ def cmd_kb_purge(args) -> int:
     if not args.yes:
         print("purge permanently deletes trashed documents. Re-run with --yes to confirm.")
         return 1
-    print(f"purged {kb.purge(conn, cfg, args.older_than)} document(s)")
+    purged = kb.purge(conn, cfg, args.older_than)
+    print(f"purged {purged} document(s)")
+    if purged and history.git_dir(cfg).exists():
+        print(f"their text is still in {history.git_dir(cfg)}; delete that directory to drop "
+              "the history of every document")
     return 0
 
 

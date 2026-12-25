@@ -9,6 +9,7 @@ import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+from akasha import history
 from akasha.config import Config
 from akasha.kinds import canonical_kind
 from akasha.db import brief_wait, new_id, now, transaction
@@ -164,6 +165,16 @@ def _reindex(conn: sqlite3.Connection, cfg: Config, path: Path) -> None:
                root=Path(root.path).expanduser() if root else None,
                root_repo=root.repo if root else None, force=True)
 
+def _note_unrecorded(conn: sqlite3.Connection, doc_id: str, *reasons: str | None) -> None:
+    """Report versions the history could not take. Best-effort: the write itself is done."""
+    from akasha.events import emit
+
+    for reason in filter(None, reasons):
+        try:
+            emit(conn, "history.failed", document=doc_id, error=reason)
+        except sqlite3.Error:
+            pass
+
 def write(
     conn: sqlite3.Connection,
     cfg: Config,
@@ -190,6 +201,7 @@ def write(
 
     kind = canonical_kind(kind)
     doc_id = new_id("k")
+    _note_unrecorded(conn, doc_id, history.start(cfg))
     folder.mkdir(parents=True, exist_ok=True)
 
     meta = {
@@ -214,6 +226,7 @@ def write(
     from akasha.index import index_path
 
     index_path(conn, cfg, path, "native", root=None)
+    _note_unrecorded(conn, doc_id, history.record(cfg, path, f"write {doc_id}"))
 
     for old_id in supersedes or []:
         archive(conn, cfg, old_id)
@@ -258,6 +271,7 @@ def update(
         raise ValueError(
             f"unknown status '{fields['status']}': search would never return the document. "
             f"Use one of: {', '.join(STATUSES)}")
+    _note_unrecorded(conn, doc_id, history.start(cfg))
     # The transaction is also the lock between sessions: an append that landed after the
     # read below would be overwritten.
     with transaction(conn):
@@ -287,13 +301,23 @@ def update(
                                      "surrounding text until it is unique."))
             body = current_body.replace(match, replacement, 1)
         meta["updated"] = date.today().isoformat()
+        # An edit made outside akasha has no version yet, and this is about to replace it.
+        before = history.record(cfg, path, f"found {doc_id}",
+                                limit=history.IN_TRANSACTION_LIMIT)
         path.write_text(render(meta, body if body is not None else current_body))
         _reindex(conn, cfg, path)
+    _note_unrecorded(conn, doc_id, before,
+                     history.record(cfg, path, f"update {doc_id}",
+                                    limit=history.AFTER_WRITE_LIMIT))
     return doc_id
 
 def append(
     conn: sqlite3.Connection, cfg: Config, doc_id: str, text: str, heading: str | None = None
 ) -> str:
+    row = _doc_row(conn, doc_id)
+    _require_appendable(row, cfg)
+    if Path(row["path"]).is_relative_to(cfg.knowledge_dir):
+        _note_unrecorded(conn, doc_id, history.start(cfg))
     with transaction(conn):              # waits for an update, which rewrites the file
         row = _doc_row(conn, doc_id)
         _require_appendable(row, cfg)
@@ -303,6 +327,7 @@ def append(
         with path.open("a") as handle:          # atomic append, order-independent
             handle.write(f"\n\n{section}\n\n{text}\n")
         _reindex(conn, cfg, path)
+    _note_unrecorded(conn, doc_id, history.record(cfg, path, f"append {doc_id}"))
     return doc_id
 
 def archive(conn: sqlite3.Connection, cfg: Config, doc_id: str) -> str:
@@ -510,6 +535,7 @@ def remove(conn: sqlite3.Connection, cfg: Config, doc_id: str) -> Path:
     if row["deleted_at"] is not None:
         raise ValueError(f"{doc_id} is already deleted; restore or purge it")
     _require_native(row)
+    _note_unrecorded(conn, doc_id, history.start(cfg))
     trash = cfg.knowledge_dir.parent / "trash"
     trash.mkdir(parents=True, exist_ok=True)
     source = Path(row["path"])
@@ -525,6 +551,7 @@ def remove(conn: sqlite3.Connection, cfg: Config, doc_id: str) -> Path:
         "UPDATE documents SET deleted_at=?, path=?, updated_at=? WHERE id=?",
         (now(), str(target), now(), doc_id))
     conn.commit()
+    _note_unrecorded(conn, doc_id, history.record(cfg, source, f"remove {doc_id}"))
     return target
 
 def restore(conn: sqlite3.Connection, cfg: Config, doc_id: str) -> Path:
@@ -534,6 +561,7 @@ def restore(conn: sqlite3.Connection, cfg: Config, doc_id: str) -> Path:
     trashed = Path(row["path"])
     if not trashed.exists():
         raise ValueError(f"{doc_id} has no file in the trash to restore; purge the row instead")
+    _note_unrecorded(conn, doc_id, history.start(cfg))
     original_name = trashed.name.partition("__")[2] or trashed.name
     folder = cfg.knowledge_dir / (row["repo"] or "_global")
     folder.mkdir(parents=True, exist_ok=True)
@@ -558,6 +586,7 @@ def restore(conn: sqlite3.Connection, cfg: Config, doc_id: str) -> Path:
         raise
     trashed.unlink()
     _reindex(conn, cfg, target)
+    _note_unrecorded(conn, doc_id, history.record(cfg, target, f"restore {doc_id}"))
     return target
 
 def purge(conn: sqlite3.Connection, cfg: Config, older_than_days: int | None = None) -> int:
